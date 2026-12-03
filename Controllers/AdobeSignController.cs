@@ -35,10 +35,12 @@ public class AdobeSignController : ControllerBase
 
     // =====================================================
     // HEALTH CHECK
+    // GET: /api/AdobeSign/health
     // =====================================================
 
     [AllowAnonymous]
     [HttpGet("health")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public IActionResult Health()
     {
         return Ok(new
@@ -50,9 +52,11 @@ public class AdobeSignController : ControllerBase
 
     // =====================================================
     // SEND ENDPOINT TEST
+    // GET: /api/AdobeSign/sendtest
     // =====================================================
 
     [HttpGet("sendtest")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public IActionResult SendTest()
     {
         return Ok(new
@@ -64,9 +68,12 @@ public class AdobeSignController : ControllerBase
 
     // =====================================================
     // DEVELOPMENT TEST: UPLOAD PDF TO ADOBE
+    // POST: /api/AdobeSign/uploadtest
+    // Development environment only.
     // =====================================================
 
-    [HttpGet("uploadtest")]
+    [HttpPost("uploadtest")]
+    [ValidateAntiForgeryToken]
     public async Task<IActionResult> UploadTest(
         CancellationToken cancellationToken)
     {
@@ -92,7 +99,28 @@ public class AdobeSignController : ControllerBase
                 return BadRequest(new
                 {
                     Success = false,
-                    Message = "Adobe test access token or PDF path is not configured."
+                    Message = "Adobe test configuration is incomplete."
+                });
+            }
+
+            if (!Path.IsPathFullyQualified(pdfPath))
+            {
+                return BadRequest(new
+                {
+                    Success = false,
+                    Message = "The configured test PDF path is invalid."
+                });
+            }
+
+            if (!string.Equals(
+                    Path.GetExtension(pdfPath),
+                    ".pdf",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new
+                {
+                    Success = false,
+                    Message = "The configured test file must be a PDF."
                 });
             }
 
@@ -106,7 +134,9 @@ public class AdobeSignController : ControllerBase
             }
 
             // Use the configured API access point when available.
-            // Otherwise, use the development compatibility overload.
+            // The service must validate the API host before sending
+            // the bearer token to that address.
+
             var transientDocumentId =
                 string.IsNullOrWhiteSpace(apiAccessPoint)
                     ? await _agreementService.UploadTransientDocumentAsync(
@@ -117,6 +147,9 @@ public class AdobeSignController : ControllerBase
                         apiAccessPoint,
                         pdfPath,
                         cancellationToken);
+
+            _logger.LogInformation(
+                "Adobe development upload test completed successfully.");
 
             return Ok(new
             {
@@ -134,11 +167,23 @@ public class AdobeSignController : ControllerBase
                 Message = "The upload test was cancelled."
             });
         }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogError(
+                ex,
+                "Adobe development upload test failed due to an external API request.");
+
+            return StatusCode(502, new
+            {
+                Success = false,
+                Message = "Adobe document upload test failed."
+            });
+        }
         catch (Exception ex)
         {
             _logger.LogError(
                 ex,
-                "Adobe upload test failed.");
+                "Adobe development upload test failed.");
 
             return StatusCode(500, new
             {
@@ -150,9 +195,12 @@ public class AdobeSignController : ControllerBase
 
     // =====================================================
     // DEVELOPMENT TEST: CREATE ADOBE AGREEMENT
+    // POST: /api/AdobeSign/createagreementtest
+    // Development environment only.
     // =====================================================
 
-    [HttpGet("createagreementtest")]
+    [HttpPost("createagreementtest")]
+    [ValidateAntiForgeryToken]
     public async Task<IActionResult> CreateAgreementTest(
         CancellationToken cancellationToken)
     {
@@ -186,8 +234,25 @@ public class AdobeSignController : ControllerBase
                 });
             }
 
+            if (!System.Net.Mail.MailAddress.TryCreate(
+                    recipientEmail,
+                    out var parsedEmail) ||
+                !string.Equals(
+                    parsedEmail.Address,
+                    recipientEmail,
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return BadRequest(new
+                {
+                    Success = false,
+                    Message = "The configured test recipient email address is invalid."
+                });
+            }
+
             // Use the configured API access point when available.
-            // Otherwise, use the development compatibility overload.
+            // The service must validate the API host before sending
+            // the bearer token to that address.
+
             var agreementId =
                 string.IsNullOrWhiteSpace(apiAccessPoint)
                     ? await _agreementService.CreateAdobeAgreementAsync(
@@ -200,6 +265,9 @@ public class AdobeSignController : ControllerBase
                         transientDocumentId,
                         recipientEmail,
                         cancellationToken);
+
+            _logger.LogInformation(
+                "Adobe development agreement test completed successfully.");
 
             return Ok(new
             {
@@ -217,11 +285,23 @@ public class AdobeSignController : ControllerBase
                 Message = "The agreement test was cancelled."
             });
         }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogError(
+                ex,
+                "Adobe development agreement test failed due to an external API request.");
+
+            return StatusCode(502, new
+            {
+                Success = false,
+                Message = "Adobe agreement creation test failed."
+            });
+        }
         catch (Exception ex)
         {
             _logger.LogError(
                 ex,
-                "Adobe agreement creation test failed.");
+                "Adobe development agreement test failed.");
 
             return StatusCode(500, new
             {
@@ -233,9 +313,11 @@ public class AdobeSignController : ControllerBase
 
     // =====================================================
     // DOCUWARE WORKFLOW -> EMPLOYEE'S ADOBE SIGN ACCOUNT
+    // POST: /api/AdobeSign/send
     // =====================================================
 
     [HttpPost("send")]
+    [ValidateAntiForgeryToken]
     public async Task<IActionResult> SendForSignature(
         [FromBody] SignRequest? request,
         CancellationToken cancellationToken)
@@ -256,7 +338,7 @@ public class AdobeSignController : ControllerBase
         if (!ModelState.IsValid)
         {
             _logger.LogWarning(
-                "Signing request validation failed.");
+                "Adobe signing request validation failed.");
 
             return ValidationProblem(ModelState);
         }
@@ -272,7 +354,7 @@ public class AdobeSignController : ControllerBase
         if (string.IsNullOrWhiteSpace(userId))
         {
             _logger.LogWarning(
-                "Adobe agreement request received without an authenticated employee ID.");
+                "Adobe signing request received without an employee identifier.");
 
             return Unauthorized(new
             {
@@ -284,32 +366,7 @@ public class AdobeSignController : ControllerBase
         try
         {
             _logger.LogInformation(
-                "DocuWare workflow called the Adobe Sign API for employee {UserId}.",
-                userId);
-
-            _logger.LogInformation(
-                "Processing DocuWare Document ID: {DocumentId}",
-                request.DocumentId);
-
-            _logger.LogInformation(
-                "Document Type: {DocumentType}",
-                request.DocumentType);
-
-            _logger.LogInformation(
-                "Agreement Number: {AgreementNumber}",
-                request.AgreementNumber);
-
-            _logger.LogInformation(
-                "Recipient Company: {RecipientCompany}",
-                request.RecipientCompany);
-
-            _logger.LogInformation(
-                "Recipient Name: {RecipientName}",
-                request.RecipientName);
-
-            _logger.LogInformation(
-                "Project Name: {ProjectName}",
-                request.ProjectName);
+                "Processing an Adobe signing request for an authenticated employee.");
 
             // ==============================================
             // STEP 3: GET EMPLOYEE'S ADOBE SIGN TOKEN
@@ -324,8 +381,7 @@ public class AdobeSignController : ControllerBase
                 string.IsNullOrWhiteSpace(adobeToken.AccessToken))
             {
                 _logger.LogWarning(
-                    "Adobe Sign token unavailable for employee {UserId}.",
-                    userId);
+                    "Adobe Sign token unavailable for the authenticated employee.");
 
                 return Unauthorized(new
                 {
@@ -337,8 +393,7 @@ public class AdobeSignController : ControllerBase
             if (string.IsNullOrWhiteSpace(adobeToken.ApiAccessPoint))
             {
                 _logger.LogWarning(
-                    "Adobe API access point unavailable for employee {UserId}.",
-                    userId);
+                    "Adobe API access point unavailable for the authenticated employee.");
 
                 return Conflict(new
                 {
@@ -346,10 +401,6 @@ public class AdobeSignController : ControllerBase
                     Message = "Your Adobe API access point is missing. Please reconnect Adobe Sign."
                 });
             }
-
-            _logger.LogInformation(
-                "Adobe Sign connection retrieved for employee {UserId}.",
-                userId);
 
             // ==============================================
             // STEP 4: GET DOCUWARE ACCESS TOKEN
@@ -361,25 +412,19 @@ public class AdobeSignController : ControllerBase
             if (string.IsNullOrWhiteSpace(docuWareAccessToken))
             {
                 _logger.LogWarning(
-                    "DocuWare access token is missing for employee {UserId}.",
-                    userId);
+                    "DocuWare access token unavailable for the authenticated employee.");
 
                 return Unauthorized(new
                 {
                     Success = false,
-                    Message = "Your DocuWare session has expired or is unavailable. Please sign in to DocuWare again."
+                    Message = "Your DocuWare session has expired or is unavailable. Please sign in again."
                 });
             }
-
-            _logger.LogInformation(
-                "DocuWare access token retrieved for employee {UserId}.",
-                userId);
 
             // ==============================================
             // STEP 5: CREATE ADOBE AGREEMENT
             // ==============================================
 
-            // IMPORTANT:
             // CreateAgreementAsync requires SIX arguments:
             //
             // 1. SignRequest
@@ -403,8 +448,7 @@ public class AdobeSignController : ControllerBase
             // ==============================================
 
             _logger.LogInformation(
-                "Adobe agreement processing completed for DocuWare Document ID {DocumentId}.",
-                request.DocumentId);
+                "Adobe agreement processing completed successfully.");
 
             return Ok(new
             {
@@ -418,21 +462,19 @@ public class AdobeSignController : ControllerBase
         {
             _logger.LogWarning(
                 ex,
-                "Adobe Sign connection or agreement configuration is unavailable for employee {UserId}.",
-                userId);
+                "Adobe Sign connection or agreement configuration is unavailable.");
 
             return Conflict(new
             {
                 Success = false,
-                Message = ex.Message
+                Message = "The Adobe Sign or DocuWare configuration is unavailable. Please contact your administrator."
             });
         }
         catch (UnauthorizedAccessException ex)
         {
             _logger.LogWarning(
                 ex,
-                "Authentication failed during agreement processing for employee {UserId}.",
-                userId);
+                "Authentication or document access failed during agreement processing.");
 
             return Unauthorized(new
             {
@@ -444,8 +486,7 @@ public class AdobeSignController : ControllerBase
             when (cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(
-                "Adobe agreement processing was cancelled for document {DocumentId}.",
-                request.DocumentId);
+                "Adobe agreement processing was cancelled.");
 
             return StatusCode(499, new
             {
@@ -457,8 +498,7 @@ public class AdobeSignController : ControllerBase
         {
             _logger.LogError(
                 ex,
-                "An external API request failed during Adobe agreement processing for document {DocumentId}.",
-                request.DocumentId);
+                "An external API request failed during Adobe agreement processing.");
 
             return StatusCode(502, new
             {
@@ -470,8 +510,7 @@ public class AdobeSignController : ControllerBase
         {
             _logger.LogError(
                 ex,
-                "Adobe agreement processing failed for DocuWare Document ID {DocumentId}.",
-                request.DocumentId);
+                "Unexpected error during Adobe agreement processing.");
 
             return StatusCode(500, new
             {

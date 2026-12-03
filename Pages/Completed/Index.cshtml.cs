@@ -3,6 +3,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Security.Claims;
+using System.Threading;
 using System.Threading.Tasks;
 using DocuWareAdobeSignIntegration.Data;
 using DocuWareAdobeSignIntegration.Models;
@@ -16,6 +17,9 @@ namespace DocuWareAdobeSignIntegration.Pages;
 [Authorize]
 public class CompletedModel : PageModel
 {
+    private const int MaxUserIdLength = 450;
+    private const int MaxDisplayedDocuments = 250;
+
     private readonly ApplicationDbContext _context;
 
     public CompletedModel(ApplicationDbContext context)
@@ -31,40 +35,69 @@ public class CompletedModel : PageModel
 
     public int CompletedCount => CompletedDocuments.Count;
 
-    public async Task<IActionResult> OnGetAsync()
+    /// <summary>
+    /// Indicates that additional completed documents may exist
+    /// beyond the displayed result limit.
+    /// </summary>
+    public bool IsLimited { get; private set; }
+
+    public async Task<IActionResult> OnGetAsync(
+        CancellationToken cancellationToken)
     {
-        // Identify the currently authenticated user.
+        // ==============================================
+        // AUTHENTICATED USER VALIDATION
+        // ==============================================
+
         var userId =
             User.FindFirstValue(ClaimTypes.NameIdentifier)
             ?? User.FindFirstValue("sub");
 
-        if (string.IsNullOrWhiteSpace(userId))
+        if (string.IsNullOrWhiteSpace(userId) ||
+            userId.Length > MaxUserIdLength ||
+            userId.Any(char.IsControl))
         {
             return Forbid();
         }
 
-        // Only show documents whose signed PDFs have
-        // successfully been saved back into DocuWare.
-        //
-        // IsCompleted checks:
-        // 1. DocuWare archive status is Saved.
-        // 2. ArchivedDocumentId is populated.
-        // 3. ArchivedAtUtc is populated.
-        // 4. CompletedAtUtc is populated.
-        // 5. Workflow status is Completed.
-        CompletedDocuments = await _context.AdobeAgreementWorkflows
+        // ==============================================
+        // USER-SCOPED COMPLETED WORKFLOWS
+        // ==============================================
+
+        var query = _context.AdobeAgreementWorkflows
             .AsNoTracking()
             .Where(workflow =>
                 workflow.UserId == userId &&
+
+                // Agreement workflow must be completed.
                 workflow.Status == "Completed" &&
+
+                // DocuWare archive must have succeeded.
                 workflow.DocuWareArchiveStatus == "Saved" &&
+
+                // Required archive and completion information.
                 workflow.ArchivedAtUtc != null &&
                 workflow.CompletedAtUtc != null &&
                 workflow.ArchivedDocumentId != null &&
-                workflow.ArchivedDocumentId != "")
+                workflow.ArchivedDocumentId != "");
+
+        // ==============================================
+        // BOUNDED RESULT SET
+        // ==============================================
+
+        // Retrieve one additional record to determine whether
+        // the result set exceeds the display limit.
+        var results = await query
             .OrderByDescending(workflow => workflow.ArchivedAtUtc)
             .ThenByDescending(workflow => workflow.CompletedAtUtc)
-            .ToListAsync();
+            .ThenByDescending(workflow => workflow.Id)
+            .Take(MaxDisplayedDocuments + 1)
+            .ToListAsync(cancellationToken);
+
+        IsLimited = results.Count > MaxDisplayedDocuments;
+
+        CompletedDocuments = results
+            .Take(MaxDisplayedDocuments)
+            .ToList();
 
         return Page();
     }

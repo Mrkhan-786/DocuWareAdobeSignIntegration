@@ -1,45 +1,67 @@
-
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Net.Http;
 using System.Security.Claims;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 
-using Microsoft.AspNetCore.Authentication;
-using Microsoft.AspNetCore.Mvc;
-using Microsoft.AspNetCore.Mvc.RazorPages;
-using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Logging;
-
 using DocuWareAdobeSignIntegration.Data;
 using DocuWareAdobeSignIntegration.Models;
 using DocuWareAdobeSignIntegration.Services;
 
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.RazorPages;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+
 namespace DocuWareAdobeSignIntegration.Pages;
 
+[Authorize]
 public class IndexModel : PageModel
 {
+    private const int MaxUserIdLength = 450;
+    private const int MaxAgreementIdLength = 128;
+    private const int MaxDocuWareDocumentIdLength = 20;
+    private const int MaxFileCabinetIdLength = 256;
+    private const int MaxAccessTokenLength = 16_384;
+
+    private const int MaxLoadedWorkflows = 500;
+    private const int MaxRecipientRefreshWorkflows = 50;
+    private const int MaxStoredRecipients = 10;
+    private const int MaxRecipientsJsonLength = 64 * 1024;
+    private const int MaxRecipientNameLength = 255;
+    private const int MaxRecipientEmailLength = 320;
+    private const int MaxRecipientStatusLength = 100;
+
+    private const int MaxDashboardMessageLength = 500;
+
     private readonly DocuWareService _docuWareService;
     private readonly ApplicationDbContext _dbContext;
-    private readonly IAdobeAgreementArchiveService _archiveService;
     private readonly AdobeSignService _adobeSignService;
     private readonly AdobeUserTokenService _adobeUserTokenService;
+    private readonly IConfiguration _configuration;
     private readonly ILogger<IndexModel> _logger;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
-        PropertyNameCaseInsensitive = true
+        PropertyNameCaseInsensitive = true,
+        MaxDepth = 16
     };
+
+    public const string PendingPagePath = "/Pending/Index";
 
     public IndexModel(
         DocuWareService docuWareService,
         ApplicationDbContext dbContext,
-        IAdobeAgreementArchiveService archiveService,
         AdobeSignService adobeSignService,
         AdobeUserTokenService adobeUserTokenService,
+        IConfiguration configuration,
         ILogger<IndexModel> logger)
     {
         _docuWareService = docuWareService
@@ -48,14 +70,14 @@ public class IndexModel : PageModel
         _dbContext = dbContext
             ?? throw new ArgumentNullException(nameof(dbContext));
 
-        _archiveService = archiveService
-            ?? throw new ArgumentNullException(nameof(archiveService));
-
         _adobeSignService = adobeSignService
             ?? throw new ArgumentNullException(nameof(adobeSignService));
 
         _adobeUserTokenService = adobeUserTokenService
             ?? throw new ArgumentNullException(nameof(adobeUserTokenService));
+
+        _configuration = configuration
+            ?? throw new ArgumentNullException(nameof(configuration));
 
         _logger = logger
             ?? throw new ArgumentNullException(nameof(logger));
@@ -77,6 +99,29 @@ public class IndexModel : PageModel
         private set;
     } = new();
 
+    public List<DashboardDocumentItem> DocumentTrackingDocuments
+    {
+        get;
+        private set;
+    } = new();
+
+    // Contains every workflow that qualifies for the File Cabinet
+    // document count. This is built from the local database and does
+    // not depend on the live DocuWare document listing.
+    public List<DashboardDocumentItem> UploadedDocuments
+    {
+        get;
+        private set;
+    } = new();
+
+    // Contains locally saved completed workflows independently of
+    // whether the live DocuWare listing loads.
+    public List<DashboardDocumentItem> CompletedDocuments
+    {
+        get;
+        private set;
+    } = new();
+
     public List<ActivityItem> RecentActivity
     {
         get;
@@ -87,31 +132,49 @@ public class IndexModel : PageModel
 
     public DateTime? DashboardClearedAtUtc { get; private set; }
 
+    public bool DocuWareDocumentsLoaded { get; private set; }
+
+    public bool WorkflowsLimited { get; private set; }
+
     // =====================================================
     // DASHBOARD STATISTICS
     // =====================================================
 
-    public int TotalUploaded => DocuWareDocuments.Count;
+    // Matches the File Cabinet TotalDocuments eligibility rule:
+    // a workflow counts when it is Adobe-signed/completed or
+    // its signed PDF is available in the local File Cabinet.
+    public int TotalUploaded => UploadedDocuments.Count;
 
     public int AwaitingSignatures =>
         DashboardDocuments.Count(x =>
-            x.Status == "Awaiting Signature");
+            string.Equals(
+                x.Status,
+                "Awaiting Signature",
+                StringComparison.OrdinalIgnoreCase));
 
     public int InProgress =>
         DashboardDocuments.Count(x =>
-            x.Status == "In Progress");
+            string.Equals(
+                x.Status,
+                "In Progress",
+                StringComparison.OrdinalIgnoreCase));
 
     public int Signed =>
         DashboardDocuments.Count(x =>
-            x.Status == "Signed");
+            string.Equals(
+                x.Status,
+                "Signed",
+                StringComparison.OrdinalIgnoreCase));
 
-    // Successfully archived documents are counted separately.
-    // They do not remain on the active dashboard.
-    public int Completed { get; private set; }
+    // Uses the same collection as the Completed filter.
+    public int Completed => CompletedDocuments.Count;
 
     public int Failed =>
         DashboardDocuments.Count(x =>
-            x.Status == "Failed");
+            string.Equals(
+                x.Status,
+                "Failed",
+                StringComparison.OrdinalIgnoreCase));
 
     // =====================================================
     // CURRENT USER
@@ -119,8 +182,200 @@ public class IndexModel : PageModel
 
     private string? GetCurrentUserId()
     {
-        return User.FindFirstValue(ClaimTypes.NameIdentifier)
+        var userId =
+            User.FindFirstValue(ClaimTypes.NameIdentifier)
             ?? User.FindFirstValue("sub");
+
+        if (string.IsNullOrWhiteSpace(userId) ||
+            userId.Length > MaxUserIdLength ||
+            userId.Any(char.IsControl))
+        {
+            return null;
+        }
+
+        return userId;
+    }
+
+    private static bool IsSafeIdentifier(
+        string? value,
+        int maximumLength)
+    {
+        return !string.IsNullOrWhiteSpace(value) &&
+               value.Length <= maximumLength &&
+               !value.Any(char.IsControl);
+    }
+
+    private static bool IsSafeAccessToken(string? token)
+    {
+        return !string.IsNullOrWhiteSpace(token) &&
+               token.Length <= MaxAccessTokenLength &&
+               !token.Any(char.IsControl);
+    }
+
+    private static string CleanDisplayValue(
+        string? value,
+        int maximumLength,
+        string fallback)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return fallback;
+        }
+
+        var cleaned = new string(
+            value
+                .Where(c => !char.IsControl(c))
+                .Take(maximumLength)
+                .ToArray())
+            .Trim();
+
+        return string.IsNullOrWhiteSpace(cleaned)
+            ? fallback
+            : cleaned;
+    }
+
+    private static string SafeDashboardMessage(
+        string? message,
+        string fallback)
+    {
+        return CleanDisplayValue(
+            message,
+            MaxDashboardMessageLength,
+            fallback);
+    }
+
+    // =====================================================
+    // DELETE LIVE DOCUWARE DOCUMENT
+    // =====================================================
+
+    public async Task<IActionResult> OnPostDeleteTrackingDocumentAsync(
+        string? documentId,
+        CancellationToken cancellationToken)
+    {
+        var userId = GetCurrentUserId();
+
+        if (userId == null)
+        {
+            return Challenge();
+        }
+
+        if (string.IsNullOrWhiteSpace(documentId) ||
+            documentId.Length > MaxDocuWareDocumentIdLength ||
+            !int.TryParse(
+                documentId,
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out var numericDocumentId) ||
+            numericDocumentId <= 0)
+        {
+            TempData["TrackingDeleteError"] =
+                "The document ID is invalid. Please refresh the Dashboard and try again.";
+
+            return RedirectToPage();
+        }
+
+        var normalizedDocumentId =
+            numericDocumentId.ToString(CultureInfo.InvariantCulture);
+
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var accessToken =
+                await HttpContext.GetTokenAsync("access_token");
+
+            if (!IsSafeAccessToken(accessToken))
+            {
+                TempData["TrackingDeleteError"] =
+                    "Your DocuWare session is unavailable. Please reconnect to DocuWare and try again.";
+
+                return RedirectToPage();
+            }
+
+            var fileCabinetId =
+                _configuration["DocuWare:FileCabinetId"];
+
+            if (!IsSafeIdentifier(
+                    fileCabinetId,
+                    MaxFileCabinetIdLength))
+            {
+                _logger.LogError(
+                    "The DocuWare file cabinet configuration is missing or invalid.");
+
+                TempData["TrackingDeleteError"] =
+                    "The DocuWare file cabinet is not configured correctly. Please contact your administrator.";
+
+                return RedirectToPage();
+            }
+
+            var liveDocuments =
+                await _docuWareService.GetDocumentsAsync(
+                    accessToken!,
+                    cancellationToken);
+
+            if (liveDocuments == null ||
+                !liveDocuments.Any(document =>
+                    document.Id == numericDocumentId))
+            {
+                TempData["TrackingDeleteError"] =
+                    "The document could not be found in the current DocuWare file cabinet. Refresh the Dashboard and try again.";
+
+                return RedirectToPage();
+            }
+
+            await _docuWareService.MoveDocumentToTrashBinAsync(
+                normalizedDocumentId,
+                fileCabinetId!,
+                accessToken!,
+                cancellationToken);
+
+            _logger.LogInformation(
+                "A DocuWare document was moved to the Trash Bin for the current authenticated user.");
+
+            TempData["TrackingDeleteSuccess"] =
+                "The document was successfully moved to the DocuWare Trash Bin.";
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            _logger.LogWarning(
+                "DocuWare denied permission to move a document to the Trash Bin.");
+
+            TempData["TrackingDeleteError"] =
+                "DocuWare denied permission to delete this document. Check your DocuWare permissions.";
+        }
+        catch (TimeoutException)
+        {
+            _logger.LogWarning(
+                "The DocuWare request timed out while moving a document to the Trash Bin.");
+
+            TempData["TrackingDeleteError"] =
+                "DocuWare did not respond in time. Refresh the Dashboard to check whether the document was moved before trying again.";
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogError(
+                "The DocuWare request failed while moving a document to the Trash Bin. Exception type: {ExceptionType}.",
+                ex.GetType().Name);
+
+            TempData["TrackingDeleteError"] =
+                "DocuWare could not complete the request. Please refresh the Dashboard and try again.";
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                "Unable to move a DocuWare document to the Trash Bin. Exception type: {ExceptionType}.",
+                ex.GetType().Name);
+
+            TempData["TrackingDeleteError"] =
+                "The document could not be moved to the Trash Bin. Please refresh the Dashboard and try again.";
+        }
+
+        return RedirectToPage();
     }
 
     // =====================================================
@@ -133,38 +388,37 @@ public class IndexModel : PageModel
     {
         var userId = GetCurrentUserId();
 
-        if (string.IsNullOrWhiteSpace(userId))
+        if (userId == null)
         {
             return Challenge();
         }
 
-        if (string.IsNullOrWhiteSpace(agreementId))
+        if (!IsSafeIdentifier(
+                agreementId,
+                MaxAgreementIdLength))
         {
             TempData["ConfirmSendError"] =
-                "The Adobe agreement ID is missing. Please refresh your Dashboard.";
+                "The Adobe agreement ID is missing or invalid. Please refresh your Dashboard.";
 
             return RedirectToPage();
         }
 
-        agreementId = agreementId.Trim();
+        agreementId = agreementId!.Trim();
 
         try
         {
-            // -------------------------------------------------
-            // STEP 1: FIND THE AGREEMENT BELONGING TO THIS USER
-            // -------------------------------------------------
-
             var workflow = await _dbContext.AdobeAgreementWorkflows
                 .FirstOrDefaultAsync(
-                    x => x.UserId == userId &&
-                         x.AgreementId == agreementId,
+                    x =>
+                        x.UserId == userId &&
+                        x.AgreementId == agreementId &&
+                        !x.IsDeleted,
                     cancellationToken);
 
             if (workflow == null)
             {
                 _logger.LogWarning(
-                    "Employee {UserId} attempted to confirm an unknown or inaccessible Adobe agreement.",
-                    userId);
+                    "An attempt was made to confirm an unknown, deleted or inaccessible Adobe agreement.");
 
                 TempData["ConfirmSendError"] =
                     "The agreement could not be found for your account.";
@@ -172,14 +426,23 @@ public class IndexModel : PageModel
                 return RedirectToPage();
             }
 
-            // -------------------------------------------------
-            // STEP 2: CHECK THE SAVED WORKFLOW STATUS
-            // -------------------------------------------------
+            if (!IsSafeIdentifier(
+                    workflow.AgreementId,
+                    MaxAgreementIdLength))
+            {
+                TempData["ConfirmSendError"] =
+                    "The agreement ID stored in this workflow is invalid.";
+
+                return RedirectToPage();
+            }
 
             var workflowStatus =
                 NormalizeWorkflowStatus(workflow.Status);
 
-            if (workflowStatus != "Authoring")
+            if (!string.Equals(
+                    workflowStatus,
+                    "Authoring",
+                    StringComparison.Ordinal))
             {
                 TempData["ConfirmSendError"] =
                     "This agreement is no longer awaiting confirmation. Please refresh your Dashboard.";
@@ -187,25 +450,13 @@ public class IndexModel : PageModel
                 return RedirectToPage();
             }
 
-            if (string.IsNullOrWhiteSpace(workflow.AgreementId))
-            {
-                TempData["ConfirmSendError"] =
-                    "The Adobe agreement ID is missing from this workflow.";
-
-                return RedirectToPage();
-            }
-
-            // -------------------------------------------------
-            // STEP 3: GET A VALID ADOBE SIGN TOKEN
-            // -------------------------------------------------
-
             var adobeToken =
                 await _adobeUserTokenService.GetValidTokenAsync(
                     userId,
                     cancellationToken);
 
             if (adobeToken == null ||
-                string.IsNullOrWhiteSpace(adobeToken.AccessToken))
+                !IsSafeAccessToken(adobeToken.AccessToken))
             {
                 TempData["ConfirmSendError"] =
                     "Your Adobe Sign access token is unavailable. Please reconnect your Adobe Sign account.";
@@ -215,104 +466,76 @@ public class IndexModel : PageModel
 
             var apiAccessPoint = adobeToken.ApiAccessPoint;
 
-            if (string.IsNullOrWhiteSpace(apiAccessPoint))
+            if (!IsSafeIdentifier(apiAccessPoint, 2048))
             {
-                throw new InvalidOperationException(
-                    "Your Adobe Sign API access point is missing. Please reconnect your Adobe Sign account.");
-            }
+                _logger.LogWarning(
+                    "The Adobe Sign API access point is missing or invalid.");
 
-            // -------------------------------------------------
-            // STEP 4: SEND THE EXISTING ADOBE AGREEMENT
-            // -------------------------------------------------
-            //
-            // This must send the agreement already created
-            // during the SendForSignature process.
-            //
-            // It must NOT:
-            // - Create another Adobe agreement.
-            // - Upload another PDF.
-            // - Create another workflow record.
-            //
-            // AdobeSignService is responsible for checking
-            // the agreement's current state and requesting
-            // the transition from AUTHORING to IN_PROCESS.
-            // -------------------------------------------------
+                TempData["ConfirmSendError"] =
+                    "Your Adobe Sign API connection is incomplete. Please reconnect your Adobe Sign account.";
+
+                return RedirectToPage();
+            }
 
             var adobeStatus =
                 await _adobeSignService.SendAgreementForSignatureAsync(
-                    workflow.AgreementId,
-                    adobeToken.AccessToken,
-                    apiAccessPoint,
+                    workflow.AgreementId!,
+                    adobeToken.AccessToken!,
+                    apiAccessPoint!,
                     cancellationToken);
 
-            // -------------------------------------------------
-            // STEP 5: VALIDATE ADOBE'S RESPONSE
-            // -------------------------------------------------
-
-            if (string.IsNullOrWhiteSpace(adobeStatus))
+            if (string.IsNullOrWhiteSpace(adobeStatus) ||
+                adobeStatus.Length > MaxRecipientStatusLength ||
+                adobeStatus.Any(char.IsControl))
             {
                 throw new InvalidOperationException(
-                    "Adobe Sign did not return an agreement status after the send request.");
+                    "Adobe Sign did not return a valid agreement status after the send request.");
             }
 
             adobeStatus = adobeStatus.Trim();
 
             var agreementWasSent =
-                string.Equals(
-                    adobeStatus,
-                    "IN_PROCESS",
-                    StringComparison.OrdinalIgnoreCase) ||
-
-                string.Equals(
-                    adobeStatus,
-                    "OUT_FOR_SIGNATURE",
-                    StringComparison.OrdinalIgnoreCase) ||
-
-                string.Equals(
-                    adobeStatus,
-                    "OUT_FOR_SIGNING",
-                    StringComparison.OrdinalIgnoreCase) ||
-
-                string.Equals(
-                    adobeStatus,
-                    "AGREEMENT_VIEWED",
-                    StringComparison.OrdinalIgnoreCase);
+                adobeStatus.Equals("IN_PROCESS", StringComparison.OrdinalIgnoreCase) ||
+                adobeStatus.Equals("OUT_FOR_SIGNATURE", StringComparison.OrdinalIgnoreCase) ||
+                adobeStatus.Equals("OUT_FOR_SIGNING", StringComparison.OrdinalIgnoreCase) ||
+                adobeStatus.Equals("AGREEMENT_VIEWED", StringComparison.OrdinalIgnoreCase) ||
+                adobeStatus.Equals("SIGNED", StringComparison.OrdinalIgnoreCase) ||
+                adobeStatus.Equals("APPROVED", StringComparison.OrdinalIgnoreCase) ||
+                adobeStatus.Equals("COMPLETED", StringComparison.OrdinalIgnoreCase);
 
             if (!agreementWasSent)
             {
                 throw new InvalidOperationException(
-                    "Adobe Sign did not confirm that the agreement was sent. " +
-                    $"Returned status: {adobeStatus}.");
+                    "Adobe Sign did not confirm that the agreement was sent.");
             }
 
-            // -------------------------------------------------
-            // STEP 6: UPDATE THE EXISTING WORKFLOW
-            // -------------------------------------------------
-            //
-            // Save only after Adobe confirms the transition.
-            // Do not mark the agreement as completed here.
-            //
-            // It is still awaiting signatures.
-            // -------------------------------------------------
+            var previousStatus = workflow.Status;
 
-            workflow.Status = "OUT_FOR_SIGNATURE";
+            workflow.Status = NormalizeWorkflowStatus(adobeStatus);
             workflow.UpdatedAtUtc = DateTime.UtcNow;
             workflow.FailureMessage = null;
+
+            AuditTrailWriter.Record(
+                _dbContext,
+                workflow,
+                "AgreementSent",
+                "The existing Adobe Sign agreement was accepted for delivery.",
+                AuditTrailWriter.GetActorName(User),
+                "Application",
+                actorUserId: userId,
+                previousStatus: previousStatus,
+                newStatus: workflow.Status);
 
             await _dbContext.SaveChangesAsync(cancellationToken);
 
             _logger.LogInformation(
-                "Employee {UserId} confirmed and sent existing Adobe agreement {AgreementId}. Adobe status: {AdobeStatus}.",
-                userId,
-                workflow.AgreementId,
+                "An existing Adobe agreement was confirmed and sent for the authenticated user. Status: {AdobeStatus}.",
                 adobeStatus);
 
             var recipientSummary = GetRecipientSummary(workflow);
 
             TempData["ConfirmSendSuccess"] =
                 $"Your document has been sent to the following recipients for signature: {recipientSummary}";
-
-            return RedirectToPage();
         }
         catch (OperationCanceledException)
             when (cancellationToken.IsCancellationRequested)
@@ -322,42 +545,56 @@ public class IndexModel : PageModel
         catch (Exception ex)
         {
             _logger.LogError(
-                ex,
-                "Unable to confirm and send Adobe agreement {AgreementId} for employee {UserId}.",
-                agreementId,
-                userId);
+                "Unable to confirm and send an Adobe agreement. Exception type: {ExceptionType}.",
+                ex.GetType().Name);
 
             TempData["ConfirmSendError"] =
                 "The agreement could not be sent. Please refresh the Dashboard and try again.";
-
-            return RedirectToPage();
         }
+
+        return RedirectToPage();
     }
+
+    // =====================================================
+    // GET RECIPIENT SUMMARY
+    // =====================================================
 
     private static string GetRecipientSummary(
         AdobeAgreementWorkflow workflow)
     {
-        try
-        {
-            var recipients =
-                JsonSerializer.Deserialize<List<AdobeSignRecipient>>(
-                    workflow.RecipientsJson,
-                    JsonOptions);
+        var recipients = ReadStoredRecipients(workflow.RecipientsJson);
 
-            if (recipients != null && recipients.Count > 0)
-            {
-                return string.Join(
-                    "; ",
-                    recipients.Select(recipient =>
-                        $"{recipient.Name} ({recipient.Email})"));
-            }
-        }
-        catch (JsonException)
+        if (recipients.Count > 0)
         {
-            // Use legacy first-signer fields below.
+            return string.Join(
+                "; ",
+                recipients.Select(recipient =>
+                {
+                    var name = CleanDisplayValue(
+                        recipient.Name,
+                        MaxRecipientNameLength,
+                        "Recipient");
+
+                    var email = CleanDisplayValue(
+                        recipient.Email,
+                        MaxRecipientEmailLength,
+                        "Email unavailable");
+
+                    return $"{name} ({email})";
+                }));
         }
 
-        return $"{workflow.SignerName} ({workflow.SignerEmail})";
+        var signerName = CleanDisplayValue(
+            workflow.SignerName,
+            MaxRecipientNameLength,
+            "Recipient");
+
+        var signerEmail = CleanDisplayValue(
+            workflow.SignerEmail,
+            MaxRecipientEmailLength,
+            "Email unavailable");
+
+        return $"{signerName} ({signerEmail})";
     }
 
     // =====================================================
@@ -369,7 +606,7 @@ public class IndexModel : PageModel
     {
         var userId = GetCurrentUserId();
 
-        if (string.IsNullOrWhiteSpace(userId))
+        if (userId == null)
         {
             return Challenge();
         }
@@ -381,26 +618,27 @@ public class IndexModel : PageModel
                     x => x.UserId == userId,
                     cancellationToken);
 
+            var now = DateTime.UtcNow;
+
             if (state == null)
             {
                 state = new DashboardUserState
                 {
                     UserId = userId,
-                    DashboardClearedAtUtc = DateTime.UtcNow
+                    DashboardClearedAtUtc = now
                 };
 
                 _dbContext.DashboardUserStates.Add(state);
             }
             else
             {
-                state.DashboardClearedAtUtc = DateTime.UtcNow;
+                state.DashboardClearedAtUtc = now;
             }
 
             await _dbContext.SaveChangesAsync(cancellationToken);
 
             _logger.LogInformation(
-                "Dashboard was cleared for employee {UserId}.",
-                userId);
+                "Dashboard clear state was updated for the authenticated user.");
         }
         catch (OperationCanceledException)
             when (cancellationToken.IsCancellationRequested)
@@ -410,9 +648,8 @@ public class IndexModel : PageModel
         catch (Exception ex)
         {
             _logger.LogError(
-                ex,
-                "Unable to save Dashboard clear state for employee {UserId}.",
-                userId);
+                "Unable to save Dashboard clear state. Exception type: {ExceptionType}.",
+                ex.GetType().Name);
 
             TempData["DashboardClearError"] =
                 "The Dashboard could not be cleared. Please try again.";
@@ -433,44 +670,33 @@ public class IndexModel : PageModel
     public async Task OnGetAsync(
         CancellationToken cancellationToken)
     {
+        Response.Headers["Cache-Control"] =
+            "private, no-store, no-cache, max-age=0, must-revalidate";
+
+        Response.Headers["Pragma"] = "no-cache";
+        Response.Headers["Expires"] = "0";
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+
+        DocuWareDocuments = new();
+        DashboardDocuments = new();
+        DocumentTrackingDocuments = new();
+        UploadedDocuments = new();
+        CompletedDocuments = new();
+        RecentActivity = new();
+
+        DocuWareDocumentsLoaded = false;
+        DocuWareError = null;
+        WorkflowsLimited = false;
+        DashboardClearedAtUtc = null;
+
         var userId = GetCurrentUserId();
 
-        if (string.IsNullOrWhiteSpace(userId))
+        if (userId == null)
         {
             DocuWareError =
                 "Unable to identify your signed-in account.";
 
             return;
-        }
-
-        // =================================================
-        // STEP 1: SYNCHRONISE SIGNED ADOBE AGREEMENTS
-        // =================================================
-        //
-        // This downloads signed PDFs that are not yet saved
-        // locally.
-        //
-        // Downloading a signed PDF is NOT the same as
-        // successfully archiving it in DocuWare.
-        // =================================================
-
-        try
-        {
-            await _archiveService.SyncPendingAgreementsAsync(
-                userId,
-                cancellationToken);
-        }
-        catch (OperationCanceledException)
-            when (cancellationToken.IsCancellationRequested)
-        {
-            return;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(
-                ex,
-                "Adobe Sign synchronisation failed for employee {UserId}. Showing stored workflow statuses.",
-                userId);
         }
 
         List<AdobeAgreementWorkflow> workflows;
@@ -479,69 +705,65 @@ public class IndexModel : PageModel
             new Dictionary<string, List<ActivityRecipient>>(
                 StringComparer.OrdinalIgnoreCase);
 
-        // =================================================
-        // STEP 2: LOAD EMPLOYEE WORKFLOWS AND CLEAR STATE
-        // =================================================
+        // STEP 1: LOAD EMPLOYEE WORKFLOWS AND CLEAR STATE
 
         try
         {
-            workflows = await _dbContext.AdobeAgreementWorkflows
+            var workflowResults = await _dbContext.AdobeAgreementWorkflows
                 .AsNoTracking()
-                .Where(workflow => workflow.UserId == userId)
+                .Where(workflow =>
+                    workflow.UserId == userId &&
+                    !workflow.IsDeleted)
                 .OrderByDescending(workflow => workflow.SentAtUtc)
+                .ThenByDescending(workflow => workflow.UpdatedAtUtc)
+                .ThenByDescending(workflow => workflow.Id)
+                .Take(MaxLoadedWorkflows + 1)
                 .ToListAsync(cancellationToken);
 
-            var dashboardState = await _dbContext.DashboardUserStates
-                .AsNoTracking()
-                .FirstOrDefaultAsync(
-                    x => x.UserId == userId,
-                    cancellationToken);
+            WorkflowsLimited =
+                workflowResults.Count > MaxLoadedWorkflows;
+
+            workflows = workflowResults
+                .Take(MaxLoadedWorkflows)
+                .ToList();
+
+            var dashboardState =
+                await _dbContext.DashboardUserStates
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(
+                        x => x.UserId == userId,
+                        cancellationToken);
 
             DashboardClearedAtUtc =
                 dashboardState?.DashboardClearedAtUtc;
 
-            // Count only documents actually archived in DocuWare.
-            Completed = workflows
-                .Where(IsSavedInDocuWare)
-                .Select(x => x.ArchivedDocumentId)
-                .Where(x => !string.IsNullOrWhiteSpace(x))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .Count();
-
-            // Retrieve each participant's current Adobe status.
-            // RecipientsJson remains the persisted source for names
-            // and email addresses; statuses are refreshed from Adobe.
             recipientStatusesByAgreement =
                 await LoadRecipientStatusesAsync(
                     userId,
                     workflows,
                     cancellationToken);
 
-            // Successfully archived workflows are displayed
-            // on the Completed page, not in active activity.
-            RecentActivity = workflows
-                .Where(workflow => !IsSavedInDocuWare(workflow))
-                .Select(workflow => CreateActivityItem(
-                    workflow,
-                    GetRecipientsForWorkflow(
-                        workflow,
-                        recipientStatusesByAgreement)))
-                .ToList();
+            // Build both collections from the same user-scoped
+            // workflow result set. UploadedDocuments follows the
+            // File Cabinet count rule and is independent of DocuWare.
+            UploadedDocuments = BuildUploadedDocuments(
+                workflows,
+                recipientStatusesByAgreement);
+
+            CompletedDocuments = BuildCompletedDocuments(
+                workflows,
+                recipientStatusesByAgreement);
         }
         catch (OperationCanceledException)
             when (cancellationToken.IsCancellationRequested)
         {
-            _logger.LogDebug(
-                "Dashboard database request was cancelled for employee {UserId}.",
-                userId);
-
-            return;
+            throw;
         }
         catch (Exception ex)
         {
             _logger.LogError(
-                ex,
-                "Unable to retrieve employee signing workflows.");
+                "Unable to retrieve signing workflows. Exception type: {ExceptionType}.",
+                ex.GetType().Name);
 
             DocuWareError =
                 "Unable to retrieve your signing activity.";
@@ -549,105 +771,462 @@ public class IndexModel : PageModel
             return;
         }
 
-        // =================================================
-        // STEP 3: GET DOCUWARE ACCESS TOKEN
-        // =================================================
+        // STEP 2: GET DOCUWARE ACCESS TOKEN
 
-        var accessToken =
-            await HttpContext.GetTokenAsync("access_token");
-
-        if (string.IsNullOrWhiteSpace(accessToken))
-        {
-            DocuWareError =
-                "Please connect to DocuWare to retrieve your documents.";
-
-            BuildDashboardFromWorkflows(workflows, recipientStatusesByAgreement);
-            ApplyDashboardClearState(workflows);
-
-            return;
-        }
-
-        // =================================================
-        // STEP 4: RETRIEVE DOCUWARE DOCUMENTS
-        // =================================================
+        string? accessToken;
 
         try
         {
-            DocuWareDocuments =
+            accessToken =
+                await HttpContext.GetTokenAsync("access_token");
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                "Unable to retrieve the DocuWare access token. Exception type: {ExceptionType}.",
+                ex.GetType().Name);
+
+            accessToken = null;
+        }
+
+        if (!IsSafeAccessToken(accessToken))
+        {
+            DocuWareError =
+                "Please connect to DocuWare to retrieve your live documents. Your saved signing activity is still available.";
+
+            BuildDashboardFromWorkflows(
+                workflows,
+                recipientStatusesByAgreement);
+
+            ApplyDashboardClearState(workflows);
+            return;
+        }
+
+        // STEP 3: RETRIEVE LIVE DOCUWARE DOCUMENTS
+
+        try
+        {
+            var liveDocuments =
                 await _docuWareService.GetDocumentsAsync(
-                    accessToken,
+                    accessToken!,
                     cancellationToken);
 
-            _logger.LogInformation(
-                "Retrieved {DocumentCount} DocuWare documents for employee {UserId}.",
-                DocuWareDocuments.Count,
-                userId);
+            if (liveDocuments == null)
+            {
+                throw new InvalidOperationException(
+                    "DocuWare returned no document result collection.");
+            }
 
-            BuildDashboardFromDocuWareAndWorkflows(workflows, recipientStatusesByAgreement);
+            DocuWareDocuments = liveDocuments;
+            DocuWareDocumentsLoaded = true;
+
+            _logger.LogInformation(
+                "Retrieved {DocumentCount} live DocuWare documents.",
+                DocuWareDocuments.Count);
+
+            BuildDashboardFromDocuWareAndWorkflows(
+                workflows,
+                recipientStatusesByAgreement);
+
+            BuildDocumentTrackingFromDocuWare(
+                workflows,
+                recipientStatusesByAgreement);
+
             ApplyDashboardClearState(workflows);
         }
         catch (OperationCanceledException)
             when (cancellationToken.IsCancellationRequested ||
                   HttpContext.RequestAborted.IsCancellationRequested)
         {
-            _logger.LogDebug(
-                "Dashboard document retrieval was cancelled for employee {UserId}.",
-                userId);
-
-            return;
+            throw;
         }
         catch (TimeoutException ex)
         {
             _logger.LogWarning(
-                ex,
-                "DocuWare document retrieval timed out for employee {UserId}.",
-                userId);
+                "DocuWare document retrieval timed out. Exception type: {ExceptionType}.",
+                ex.GetType().Name);
 
-            DocuWareError =
-                "DocuWare is taking too long to respond. Your signing activity is still available below.";
-
-            BuildDashboardFromWorkflows(workflows, recipientStatusesByAgreement);
-            ApplyDashboardClearState(workflows);
+            HandleDocuWareRetrievalFailure(
+                workflows,
+                recipientStatusesByAgreement,
+                "DocuWare is taking too long to respond. Your signing activity is still available below.");
         }
         catch (HttpRequestException ex)
         {
             _logger.LogError(
-                ex,
-                "DocuWare document retrieval failed for employee {UserId}.",
-                userId);
+                "DocuWare document retrieval failed. Exception type: {ExceptionType}.",
+                ex.GetType().Name);
 
-            DocuWareError =
-                "Unable to retrieve documents from DocuWare. Your signing activity is still available below.";
-
-            BuildDashboardFromWorkflows(workflows, recipientStatusesByAgreement);
-            ApplyDashboardClearState(workflows);
+            HandleDocuWareRetrievalFailure(
+                workflows,
+                recipientStatusesByAgreement,
+                "Unable to retrieve documents from DocuWare. Your signing activity is still available below.");
         }
         catch (UnauthorizedAccessException ex)
         {
             _logger.LogWarning(
-                ex,
-                "DocuWare authentication failed for employee {UserId}.",
-                userId);
+                "DocuWare authentication failed. Exception type: {ExceptionType}.",
+                ex.GetType().Name);
 
-            DocuWareError =
-                "Your DocuWare session is unavailable. Please reconnect to DocuWare. Your signing activity is still available.";
-
-            BuildDashboardFromWorkflows(workflows, recipientStatusesByAgreement);
-            ApplyDashboardClearState(workflows);
+            HandleDocuWareRetrievalFailure(
+                workflows,
+                recipientStatusesByAgreement,
+                "Your DocuWare session is unavailable. Please reconnect to DocuWare. Your signing activity is still available.");
         }
         catch (Exception ex)
         {
             _logger.LogError(
-                ex,
-                "Unexpected dashboard loading error for employee {UserId}.",
-                userId);
+                "Unexpected dashboard loading error. Exception type: {ExceptionType}.",
+                ex.GetType().Name);
 
-            DocuWareError =
-                "Unable to retrieve dashboard information. Your saved signing activity is still available.";
-
-            BuildDashboardFromWorkflows(workflows, recipientStatusesByAgreement);
-            ApplyDashboardClearState(workflows);
+            HandleDocuWareRetrievalFailure(
+                workflows,
+                recipientStatusesByAgreement,
+                "Unable to retrieve the live DocuWare document listing. Your saved signing activity is still available.");
         }
+    }
+
+    // =====================================================
+    // BUILD UPLOADED / FILE CABINET DOCUMENTS
+    // =====================================================
+
+    private List<DashboardDocumentItem> BuildUploadedDocuments(
+        List<AdobeAgreementWorkflow> workflows,
+        IReadOnlyDictionary<string, List<ActivityRecipient>> recipientStatusesByAgreement)
+    {
+        var uploadedDocuments = new List<DashboardDocumentItem>();
+
+        // This predicate deliberately matches the File Cabinet's
+        // TotalDocuments rule:
+        //
+        // IsAdobeSigned(workflow.Status) ||
+        // workflow.IsAvailableInFileCabinet
+        //
+        // Do not group by AgreementId here. The File Cabinet count
+        // counts qualifying workflow records, not distinct agreements.
+        var qualifyingWorkflows = workflows
+            .Where(workflow =>
+                !workflow.IsDeleted &&
+                (
+                    IsAdobeSigned(workflow.Status) ||
+                    workflow.IsAvailableInFileCabinet
+                ))
+            .ToList();
+
+        foreach (var workflow in qualifyingWorkflows)
+        {
+            // Prefer a valid archived DocuWare document ID, then
+            // the original DocuWare document ID.
+            var documentIdValue =
+                !string.IsNullOrWhiteSpace(workflow.ArchivedDocumentId)
+                    ? workflow.ArchivedDocumentId.Trim()
+                    : workflow.OriginalDocumentId?.Trim();
+
+            var hasValidDocuWareDocumentId =
+                int.TryParse(
+                    documentIdValue,
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var documentId) &&
+                documentId > 0;
+
+            // The dashboard view model requires an integer document ID.
+            // If neither DocuWare ID is usable, use the workflow database
+            // ID solely as a display identifier. CanDeleteFromDocuWare
+            // remains false so this fallback can never be submitted to
+            // the DocuWare delete handler.
+            if (!hasValidDocuWareDocumentId)
+            {
+                documentId = workflow.Id;
+
+                if (documentId <= 0)
+                {
+                    _logger.LogWarning(
+                        "Workflow {WorkflowId} qualifies for the File Cabinet count but has no usable display identifier.",
+                        workflow.Id);
+
+                    continue;
+                }
+
+                _logger.LogWarning(
+                    "Workflow {WorkflowId} qualifies for the File Cabinet count but has no valid DocuWare document ID. It will be displayed without DocuWare delete capability.",
+                    workflow.Id);
+            }
+
+            var document = new DocuWareDocumentItem(
+                documentId,
+                CleanDisplayValue(
+                    workflow.FileName,
+                    255,
+                    $"Document {workflow.Id}"),
+                workflow.SentAtUtc,
+                workflow.UpdatedAtUtc);
+
+            var dashboardItem = CreateDashboardDocument(
+                document,
+                workflow,
+                recipientStatusesByAgreement);
+
+            uploadedDocuments.Add(
+                dashboardItem with
+                {
+                    WorkflowId = workflow.Id,
+
+                    CanPreviewSignedPdf =
+                        workflow.IsAvailableInFileCabinet &&
+                        !string.IsNullOrWhiteSpace(workflow.SignedPdfPath),
+
+                    CanDeleteFromDocuWare =
+                        hasValidDocuWareDocumentId
+                });
+        }
+
+        return uploadedDocuments
+            .OrderByDescending(item =>
+                item.SentAtUtc ?? item.UploadedAtUtc)
+            .ThenByDescending(item => item.WorkflowId)
+            .ToList();
+    }
+
+    // File Cabinet considers these two Adobe statuses signed.
+    private static bool IsAdobeSigned(string? status)
+    {
+        return
+            string.Equals(
+                status,
+                "SIGNED",
+                StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(
+                status,
+                "COMPLETED",
+                StringComparison.OrdinalIgnoreCase);
+    }
+
+    // =====================================================
+    // BUILD COMPLETED DOCUMENTS
+    // =====================================================
+
+    private List<DashboardDocumentItem> BuildCompletedDocuments(
+        List<AdobeAgreementWorkflow> workflows,
+        IReadOnlyDictionary<string, List<ActivityRecipient>> recipientStatusesByAgreement)
+    {
+        var completedDocuments = new List<DashboardDocumentItem>();
+
+        // Preserve the existing Completed filter behaviour:
+        // only locally saved workflows with a valid agreement ID
+        // are included, and duplicate agreement IDs are grouped.
+        var completedWorkflows = workflows
+            .Where(workflow =>
+                !workflow.IsDeleted &&
+                workflow.IsAvailableInFileCabinet &&
+                IsSafeIdentifier(
+                    workflow.AgreementId,
+                    MaxAgreementIdLength))
+            .GroupBy(
+                workflow => workflow.AgreementId!.Trim(),
+                StringComparer.OrdinalIgnoreCase)
+            .Select(group => group
+                .OrderByDescending(workflow => workflow.UpdatedAtUtc)
+                .ThenByDescending(workflow => workflow.Id)
+                .First())
+            .ToList();
+
+        foreach (var workflow in completedWorkflows)
+        {
+            // Prefer the archived DocuWare ID when available.
+            // Otherwise use the original DocuWare document ID.
+            var documentIdValue =
+                !string.IsNullOrWhiteSpace(workflow.ArchivedDocumentId)
+                    ? workflow.ArchivedDocumentId.Trim()
+                    : workflow.OriginalDocumentId?.Trim();
+
+            if (!int.TryParse(
+                    documentIdValue,
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var documentId) ||
+                documentId <= 0)
+            {
+                _logger.LogWarning(
+                    "Completed workflow {WorkflowId} has an invalid DocuWare document ID and cannot be displayed.",
+                    workflow.Id);
+
+                continue;
+            }
+
+            var document = new DocuWareDocumentItem(
+                documentId,
+                CleanDisplayValue(
+                    workflow.FileName,
+                    255,
+                    $"Signed document {workflow.Id}"),
+                workflow.SentAtUtc,
+                workflow.UpdatedAtUtc);
+
+            var dashboardItem = CreateDashboardDocument(
+                document,
+                workflow,
+                recipientStatusesByAgreement);
+
+            var description = workflow.IsArchived
+                ? "All required signatures have been completed. The signed PDF is saved locally and has also been archived in DocuWare."
+                : "All required signatures have been completed. The signed PDF is saved in the local File Cabinet. DocuWare archiving is tracked separately.";
+
+            completedDocuments.Add(
+                dashboardItem with
+                {
+                    Status = "Completed",
+                    StatusClass = "completed",
+                    Progress = 100,
+                    Description = description,
+                    WorkflowId = workflow.Id,
+                    CanPreviewSignedPdf =
+                        !string.IsNullOrWhiteSpace(workflow.SignedPdfPath)
+                });
+        }
+
+        return completedDocuments
+            .OrderByDescending(item =>
+                item.SentAtUtc ?? item.UploadedAtUtc)
+            .ToList();
+    }
+
+    // =====================================================
+    // HANDLE DOCUWARE RETRIEVAL FAILURE
+    // =====================================================
+
+    private void HandleDocuWareRetrievalFailure(
+        List<AdobeAgreementWorkflow> workflows,
+        IReadOnlyDictionary<string, List<ActivityRecipient>> recipientStatusesByAgreement,
+        string errorMessage)
+    {
+        DocuWareDocuments = new();
+        DocumentTrackingDocuments = new();
+        DocuWareDocumentsLoaded = false;
+
+        DocuWareError = SafeDashboardMessage(
+            errorMessage,
+            "Unable to retrieve live DocuWare documents.");
+
+        BuildDashboardFromWorkflows(
+            workflows,
+            recipientStatusesByAgreement);
+
+        ApplyDashboardClearState(workflows);
+
+        _logger.LogWarning(
+            "DocuWare retrieval failed. Live Document Tracking was cleared. Signing workflow history remains available.");
+    }
+
+    // =====================================================
+    // BUILD LIVE DOCUMENT TRACKING FROM DOCUWARE
+    // =====================================================
+
+    private void BuildDocumentTrackingFromDocuWare(
+        List<AdobeAgreementWorkflow> workflows,
+        IReadOnlyDictionary<string, List<ActivityRecipient>> recipientStatusesByAgreement)
+    {
+        DocumentTrackingDocuments = new();
+
+        var activeWorkflows = workflows
+            .Where(workflow =>
+                !workflow.IsDeleted &&
+                !string.IsNullOrWhiteSpace(workflow.AgreementId))
+            .OrderByDescending(workflow => workflow.UpdatedAtUtc)
+            .ThenByDescending(workflow => workflow.SentAtUtc)
+            .ToList();
+
+        var workflowsByArchivedDocumentId =
+            new Dictionary<string, AdobeAgreementWorkflow>(
+                StringComparer.OrdinalIgnoreCase);
+
+        var workflowsByOriginalDocumentId =
+            new Dictionary<string, AdobeAgreementWorkflow>(
+                StringComparer.OrdinalIgnoreCase);
+
+        foreach (var workflow in activeWorkflows)
+        {
+            if (!string.IsNullOrWhiteSpace(workflow.ArchivedDocumentId))
+            {
+                var archivedId = workflow.ArchivedDocumentId.Trim();
+
+                if (!workflowsByArchivedDocumentId.ContainsKey(archivedId))
+                {
+                    workflowsByArchivedDocumentId.Add(archivedId, workflow);
+                }
+            }
+
+            var originalId = workflow.OriginalDocumentId?.Trim();
+
+            if (string.IsNullOrWhiteSpace(originalId))
+            {
+                continue;
+            }
+
+            var archivedAsDifferentDocument =
+                workflow.IsArchived &&
+                !string.IsNullOrWhiteSpace(workflow.ArchivedDocumentId) &&
+                !string.Equals(
+                    originalId,
+                    workflow.ArchivedDocumentId.Trim(),
+                    StringComparison.OrdinalIgnoreCase);
+
+            if (archivedAsDifferentDocument)
+            {
+                continue;
+            }
+
+            if (!workflowsByOriginalDocumentId.ContainsKey(originalId))
+            {
+                workflowsByOriginalDocumentId.Add(originalId, workflow);
+            }
+        }
+
+        var trackingDocuments = new List<DashboardDocumentItem>();
+
+        foreach (var document in DocuWareDocuments)
+        {
+            var documentId =
+                document.Id.ToString(CultureInfo.InvariantCulture);
+
+            AdobeAgreementWorkflow? matchingWorkflow = null;
+
+            if (workflowsByArchivedDocumentId.TryGetValue(
+                documentId,
+                out var archivedWorkflow))
+            {
+                matchingWorkflow = archivedWorkflow;
+            }
+            else if (workflowsByOriginalDocumentId.TryGetValue(
+                documentId,
+                out var originalWorkflow))
+            {
+                matchingWorkflow = originalWorkflow;
+            }
+
+            var trackingItem = CreateDashboardDocument(
+                document,
+                matchingWorkflow,
+                recipientStatusesByAgreement);
+
+            trackingDocuments.Add(trackingItem);
+        }
+
+        DocumentTrackingDocuments = trackingDocuments
+            .OrderByDescending(item =>
+                item.Document.CreatedAt ?? item.SentAtUtc)
+            .ToList();
+
+        _logger.LogInformation(
+            "Live Document Tracking built. CabinetDocumentCount={CabinetDocumentCount}; TrackingRowCount={TrackingRowCount}; WorkflowCount={WorkflowCount}.",
+            DocuWareDocuments.Count,
+            DocumentTrackingDocuments.Count,
+            activeWorkflows.Count);
     }
 
     // =====================================================
@@ -662,18 +1241,13 @@ public class IndexModel : PageModel
             return;
         }
 
-        var clearedAtUtc =
-            EnsureUtc(DashboardClearedAtUtc.Value);
+        var clearedAtUtc = EnsureUtc(DashboardClearedAtUtc.Value);
 
-        // Workflow cards must be filtered using the application's
-        // persisted workflow timestamp, not DocuWare's CreatedAt.
-        // DocuWare can omit CreatedAt for a document, which previously
-        // caused every active signing card to disappear after Clear Dashboard.
         var workflowAgreementsCreatedAfterClear = workflows
             .Where(workflow =>
                 !string.IsNullOrWhiteSpace(workflow.AgreementId) &&
                 EnsureUtc(workflow.SentAtUtc) > clearedAtUtc)
-            .Select(workflow => workflow.AgreementId.Trim())
+            .Select(workflow => workflow.AgreementId!.Trim())
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var beforeCount = DashboardDocuments.Count;
@@ -688,24 +1262,21 @@ public class IndexModel : PageModel
                         item.AgreementId.Trim());
                 }
 
-                // For ordinary DocuWare documents without a signing
-                // workflow, continue using the DocuWare creation date.
                 return item.Document.CreatedAt.HasValue &&
                        EnsureUtc(item.Document.CreatedAt.Value) > clearedAtUtc;
             })
             .ToList();
 
-        RecentActivity = RecentActivity
-            .Where(item =>
-                EnsureUtc(item.SentAt) > clearedAtUtc)
-            .ToList();
-
         _logger.LogInformation(
-            "Dashboard clear-state filter retained {VisibleCount} of {BeforeCount} document cards. {WorkflowCount} signing workflows were created after the clear timestamp.",
+            "Dashboard clear-state filter retained {VisibleCount} of {BeforeCount} cards. Tracking rows: {TrackingCount}.",
             DashboardDocuments.Count,
             beforeCount,
-            workflowAgreementsCreatedAfterClear.Count);
+            DocumentTrackingDocuments.Count);
     }
+
+    // =====================================================
+    // NORMALISE DATETIME TO UTC
+    // =====================================================
 
     private static DateTime EnsureUtc(DateTime value)
     {
@@ -744,18 +1315,14 @@ public class IndexModel : PageModel
                 continue;
             }
 
-            if (!string.IsNullOrWhiteSpace(
-                workflow.OriginalDocumentId))
+            if (!string.IsNullOrWhiteSpace(workflow.OriginalDocumentId))
             {
-                archivedIds.Add(
-                    workflow.OriginalDocumentId.Trim());
+                archivedIds.Add(workflow.OriginalDocumentId.Trim());
             }
 
-            if (!string.IsNullOrWhiteSpace(
-                workflow.ArchivedDocumentId))
+            if (!string.IsNullOrWhiteSpace(workflow.ArchivedDocumentId))
             {
-                archivedIds.Add(
-                    workflow.ArchivedDocumentId.Trim());
+                archivedIds.Add(workflow.ArchivedDocumentId.Trim());
             }
         }
 
@@ -763,50 +1330,42 @@ public class IndexModel : PageModel
     }
 
     // =====================================================
-    // BUILD DASHBOARD USING DOCUWARE + WORKFLOWS
+    // BUILD ACTIVE DASHBOARD USING DOCUWARE + WORKFLOWS
     // =====================================================
 
     private void BuildDashboardFromDocuWareAndWorkflows(
         List<AdobeAgreementWorkflow> workflows,
         IReadOnlyDictionary<string, List<ActivityRecipient>> recipientStatusesByAgreement)
     {
-        var archivedDocumentIds =
-            GetArchivedDocumentIds(workflows);
+        var archivedDocumentIds = GetArchivedDocumentIds(workflows);
 
-        // Workflows are already ordered newest first.
-        // Grouping therefore selects the latest workflow
-        // for each original DocuWare document.
         var latestWorkflowByDocument = workflows
             .Where(workflow =>
-                !string.IsNullOrWhiteSpace(
-                    workflow.OriginalDocumentId))
+                !workflow.IsDeleted &&
+                !string.IsNullOrWhiteSpace(workflow.OriginalDocumentId))
             .GroupBy(
-                workflow => workflow.OriginalDocumentId!,
+                workflow => workflow.OriginalDocumentId!.Trim(),
                 StringComparer.OrdinalIgnoreCase)
             .ToDictionary(
                 group => group.Key,
-                group => group.First(),
+                group => group
+                    .OrderByDescending(workflow => workflow.UpdatedAtUtc)
+                    .ThenByDescending(workflow => workflow.SentAtUtc)
+                    .First(),
                 StringComparer.OrdinalIgnoreCase);
 
-        var displayedDocumentIds =
-            new HashSet<string>(
-                StringComparer.OrdinalIgnoreCase);
+        var displayedDocumentIds = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase);
 
-        DashboardDocuments = new List<DashboardDocumentItem>();
-
-        // -------------------------------------------------
-        // FIRST: DOCUWARE DOCUMENTS
-        // -------------------------------------------------
+        DashboardDocuments = new();
 
         foreach (var document in DocuWareDocuments)
         {
-            var documentId = document.Id.ToString(
-                CultureInfo.InvariantCulture);
+            var documentId =
+                document.Id.ToString(CultureInfo.InvariantCulture);
 
             displayedDocumentIds.Add(documentId);
 
-            // Successfully archived documents must not appear
-            // in the active Dashboard.
             if (archivedDocumentIds.Contains(documentId))
             {
                 continue;
@@ -823,14 +1382,10 @@ public class IndexModel : PageModel
                     recipientStatusesByAgreement));
         }
 
-        // -------------------------------------------------
-        // SECOND: WORKFLOWS NOT RETURNED BY DOCUWARE
-        // -------------------------------------------------
-
         foreach (var workflow in workflows)
         {
-            if (string.IsNullOrWhiteSpace(
-                workflow.OriginalDocumentId))
+            if (workflow.IsDeleted ||
+                string.IsNullOrWhiteSpace(workflow.OriginalDocumentId))
             {
                 continue;
             }
@@ -846,14 +1401,18 @@ public class IndexModel : PageModel
 
             if (!int.TryParse(
                 originalDocumentId,
-                NumberStyles.Integer,
+                NumberStyles.None,
                 CultureInfo.InvariantCulture,
-                out var documentId))
+                out var documentId) ||
+                documentId <= 0)
             {
+                _logger.LogWarning(
+                    "Workflow {WorkflowId} contains an invalid DocuWare document ID.",
+                    workflow.Id);
+
                 continue;
             }
 
-            // Avoid duplicate cards for the same original document.
             if (!displayedDocumentIds.Add(originalDocumentId))
             {
                 continue;
@@ -861,11 +1420,12 @@ public class IndexModel : PageModel
 
             var document = new DocuWareDocumentItem(
                 documentId,
-                string.IsNullOrWhiteSpace(workflow.FileName)
-                    ? $"Document {documentId}"
-                    : workflow.FileName,
+                CleanDisplayValue(
+                    workflow.FileName,
+                    255,
+                    $"Document {documentId}"),
                 workflow.SentAtUtc,
-                workflow.SentAtUtc);
+                workflow.UpdatedAtUtc);
 
             DashboardDocuments.Add(
                 CreateDashboardDocument(
@@ -883,58 +1443,51 @@ public class IndexModel : PageModel
         List<AdobeAgreementWorkflow> workflows,
         IReadOnlyDictionary<string, List<ActivityRecipient>> recipientStatusesByAgreement)
     {
-        var archivedDocumentIds =
-            GetArchivedDocumentIds(workflows);
+        var archivedDocumentIds = GetArchivedDocumentIds(workflows);
 
-        var displayedDocumentIds =
-            new HashSet<string>(
-                StringComparer.OrdinalIgnoreCase);
+        var displayedDocumentIds = new HashSet<string>(
+            StringComparer.OrdinalIgnoreCase);
 
-        DashboardDocuments = new List<DashboardDocumentItem>();
+        DashboardDocuments = new();
 
         foreach (var workflow in workflows)
         {
-            if (IsSavedInDocuWare(workflow))
+            if (workflow.IsDeleted || IsSavedInDocuWare(workflow))
             {
                 continue;
             }
 
-            if (string.IsNullOrWhiteSpace(
-                workflow.OriginalDocumentId) ||
+            if (string.IsNullOrWhiteSpace(workflow.OriginalDocumentId) ||
                 !int.TryParse(
                     workflow.OriginalDocumentId,
-                    NumberStyles.Integer,
+                    NumberStyles.None,
                     CultureInfo.InvariantCulture,
-                    out var documentId))
+                    out var documentId) ||
+                documentId <= 0)
             {
                 _logger.LogWarning(
-                    "Workflow {WorkflowId} has an invalid DocuWare document ID.",
+                    "Workflow {WorkflowId} contains an invalid DocuWare document ID.",
                     workflow.Id);
 
                 continue;
             }
 
-            var originalDocumentId =
-                workflow.OriginalDocumentId.Trim();
+            var originalDocumentId = workflow.OriginalDocumentId.Trim();
 
-            if (archivedDocumentIds.Contains(originalDocumentId))
-            {
-                continue;
-            }
-
-            // Only show the newest workflow for each document.
-            if (!displayedDocumentIds.Add(originalDocumentId))
+            if (archivedDocumentIds.Contains(originalDocumentId) ||
+                !displayedDocumentIds.Add(originalDocumentId))
             {
                 continue;
             }
 
             var document = new DocuWareDocumentItem(
                 documentId,
-                string.IsNullOrWhiteSpace(workflow.FileName)
-                    ? $"Document {documentId}"
-                    : workflow.FileName,
+                CleanDisplayValue(
+                    workflow.FileName,
+                    255,
+                    $"Document {documentId}"),
                 workflow.SentAtUtc,
-                workflow.SentAtUtc);
+                workflow.UpdatedAtUtc);
 
             DashboardDocuments.Add(
                 CreateDashboardDocument(
@@ -953,8 +1506,6 @@ public class IndexModel : PageModel
         AdobeAgreementWorkflow? workflow,
         IReadOnlyDictionary<string, List<ActivityRecipient>> recipientStatusesByAgreement)
     {
-        // A DocuWare document with no Adobe workflow
-        // has only been uploaded.
         if (workflow == null)
         {
             return new DashboardDocumentItem(
@@ -965,51 +1516,16 @@ public class IndexModel : PageModel
                 "Document uploaded and waiting to be sent for signature.",
                 false,
                 null,
-                new List<ActivityRecipient>());
+                new List<ActivityRecipient>(),
+                null);
         }
 
-        var recipients =
-            GetRecipientsForWorkflow(
-                workflow,
-                recipientStatusesByAgreement);
+        var recipients = GetRecipientsForWorkflow(
+            workflow,
+            recipientStatusesByAgreement);
 
-        var status =
-            NormalizeWorkflowStatus(workflow.Status);
+        var status = NormalizeWorkflowStatus(workflow.Status);
 
-        // If one or more recipients have completed their part while
-        // other recipients remain, present the agreement as In Progress.
-        if (status == "Awaiting Signature" &&
-            recipients.Any(recipient => recipient.IsSigned) &&
-            recipients.Any(recipient => !recipient.IsSigned))
-        {
-            status = "In Progress";
-        }
-
-        // Completed means DocuWare archival succeeded.
-        // If an older workflow has Completed status but is
-        // not actually archived, show it as Signed instead.
-        if (status == "Completed" &&
-            !IsSavedInDocuWare(workflow))
-        {
-            status = "Signed";
-        }
-
-        var progress = status switch
-        {
-            "Uploaded" => 0,
-            "Authoring" => 0,
-            "Awaiting Signature" => 0,
-            "In Progress" => 0,
-            "Signed" => 100,
-            "Completed" => 100,
-            "Failed" => 0,
-            _ => 0
-        };
-
-        // When Adobe returns a status for every configured recipient,
-        // show actual signer completion (for example, 1 of 2 = 50%).
-        // If the Adobe status lookup fails, keep the percentage at the
-        // safe fallback below rather than pretending to know progress.
         var recipientStatusesAvailable =
             recipients.Count > 0 &&
             recipients.All(recipient =>
@@ -1018,21 +1534,65 @@ public class IndexModel : PageModel
                     "UNKNOWN",
                     StringComparison.OrdinalIgnoreCase));
 
+        var allRecipientsSigned =
+            recipients.Count > 0 &&
+            recipients.All(recipient => recipient.IsSigned);
+
+        var someRecipientsSigned =
+            recipients.Any(recipient => recipient.IsSigned);
+
+        var someRecipientsNotSigned =
+            recipients.Any(recipient => !recipient.IsSigned);
+
+        if (!string.Equals(
+            status,
+            "Failed",
+            StringComparison.OrdinalIgnoreCase))
+        {
+            if (allRecipientsSigned)
+            {
+                status = IsSavedInDocuWare(workflow)
+                    ? "Completed"
+                    : "Signed";
+            }
+            else if (status == "Awaiting Signature" &&
+                     someRecipientsSigned &&
+                     someRecipientsNotSigned)
+            {
+                status = "In Progress";
+            }
+
+            if (status == "Completed" &&
+                !IsSavedInDocuWare(workflow))
+            {
+                status = "Signed";
+            }
+
+            if (status == "Signed" &&
+                IsSavedInDocuWare(workflow))
+            {
+                status = "Completed";
+            }
+        }
+
+        int progress;
+
         if (status == "Signed" || status == "Completed")
         {
             progress = 100;
         }
-        else if (recipientStatusesAvailable && recipients.Count > 0)
+        else if (recipientStatusesAvailable)
         {
             progress = (int)Math.Round(
-                recipients.Count(recipient => recipient.IsSigned) * 100d /
-                recipients.Count,
+                recipients.Count(recipient => recipient.IsSigned) *
+                100d / recipients.Count,
                 MidpointRounding.AwayFromZero);
         }
         else
         {
             progress = status switch
             {
+                "Uploaded" => 0,
                 "Authoring" => 10,
                 "Awaiting Signature" => 20,
                 "In Progress" => 35,
@@ -1053,26 +1613,38 @@ public class IndexModel : PageModel
                 "The agreement has been sent to Adobe Sign and is waiting for the recipients to sign.",
 
             "In Progress" =>
-                "The agreement is in progress. One or more recipients have opened or are working through the signing process.",
+                "The agreement has been sent to Adobe Sign. At least one recipient has signed and the remaining recipients still need to sign.",
 
             "Signed" =>
                 GetSignedWorkflowDescription(workflow),
 
             "Completed" =>
-                "The signed PDF has been successfully saved to DocuWare.",
+                "All recipients have signed and the document has been successfully archived in DocuWare.",
 
             "Failed" =>
-                !string.IsNullOrWhiteSpace(
-                    workflow.DocuWareArchiveError)
-                    ? workflow.DocuWareArchiveError
-                    : !string.IsNullOrWhiteSpace(
-                        workflow.FailureMessage)
-                        ? workflow.FailureMessage
+                !string.IsNullOrWhiteSpace(workflow.DocuWareArchiveError)
+                    ? CleanDisplayValue(
+                        workflow.DocuWareArchiveError,
+                        MaxDashboardMessageLength,
+                        "The document-saving process failed.")
+                    : !string.IsNullOrWhiteSpace(workflow.FailureMessage)
+                        ? CleanDisplayValue(
+                            workflow.FailureMessage,
+                            MaxDashboardMessageLength,
+                            "The signing or document-saving process failed.")
                         : "The signing or document-saving process failed.",
 
             _ =>
                 "Document uploaded and waiting to be sent for signature."
         };
+
+        if (allRecipientsSigned &&
+            !IsSavedInDocuWare(workflow) &&
+            status == "Signed")
+        {
+            description =
+                "All recipients have signed. The signed PDF is waiting to be saved in the File Cabinet and archived in DocuWare.";
+        }
 
         return new DashboardDocumentItem(
             document,
@@ -1082,7 +1654,19 @@ public class IndexModel : PageModel
             description,
             true,
             workflow.AgreementId,
-            recipients);
+            recipients,
+            workflow.SentAtUtc)
+        {
+            WorkflowUpdatedAtUtc = workflow.UpdatedAtUtc,
+
+            WorkflowId = workflow.Id,
+
+            CanPreviewSignedPdf =
+                workflow.IsAvailableInFileCabinet &&
+                !string.IsNullOrWhiteSpace(workflow.SignedPdfPath),
+
+            CanDeleteFromDocuWare = true
+        };
     }
 
     // =====================================================
@@ -1092,8 +1676,6 @@ public class IndexModel : PageModel
     private static string GetSignedWorkflowDescription(
         AdobeAgreementWorkflow workflow)
     {
-        // The PDF may already be saved locally, but the
-        // employee must still explicitly save it to DocuWare.
         if (workflow.IsAvailableInFileCabinet)
         {
             if (string.Equals(
@@ -1101,11 +1683,7 @@ public class IndexModel : PageModel
                 "Failed",
                 StringComparison.OrdinalIgnoreCase))
             {
-                return !string.IsNullOrWhiteSpace(
-                    workflow.DocuWareArchiveError)
-                    ? "The agreement is signed and its PDF is saved locally, but the DocuWare save failed: " +
-                      workflow.DocuWareArchiveError
-                    : "The agreement is signed and saved locally, but the DocuWare save failed. Please retry from the File Cabinet.";
+                return "The agreement is signed and its PDF is saved locally, but the DocuWare save failed. Please retry from the File Cabinet.";
             }
 
             if (string.Equals(
@@ -1126,132 +1704,36 @@ public class IndexModel : PageModel
     // NORMALISE ADOBE SIGN / APPLICATION STATUS
     // =====================================================
 
-    private static string NormalizeWorkflowStatus(
-        string? value)
+    private static string NormalizeWorkflowStatus(string? value)
     {
         return value?.Trim().ToUpperInvariant() switch
         {
             "UPLOADED" => "Uploaded",
-
-            // Agreement exists in Adobe but has not yet
-            // been sent to the recipients.
             "AUTHORING" => "Authoring",
             "PREPARING IN ADOBE" => "Authoring",
             "DRAFT" => "Authoring",
             "CREATED" => "Authoring",
             "DOCUMENTS_NOT_YET_PROCESSED" => "Authoring",
-
             "AWAITING SIGNATURE" => "Awaiting Signature",
             "OUT_FOR_SIGNATURE" => "Awaiting Signature",
             "OUT_FOR_SIGNING" => "Awaiting Signature",
             "SENT" => "Awaiting Signature",
-
             "IN PROGRESS" => "In Progress",
             "IN_PROCESS" => "In Progress",
             "AGREEMENT_VIEWED" => "In Progress",
-
             "SIGNED" => "Signed",
             "SIGNATURE COMPLETED" => "Signed",
             "PROCESSING SIGNED PDF" => "Signed",
-
             "COMPLETED" => "Completed",
             "COMPLETE" => "Completed",
-
             "FAILED" => "Failed",
             "CANCELLED" => "Failed",
             "CANCELED" => "Failed",
             "EXPIRED" => "Failed",
             "ABORTED" => "Failed",
             "REJECTED" => "Failed",
-
             _ => "Awaiting Signature"
         };
-    }
-
-    // =====================================================
-    // CREATE RECENT ACTIVITY ITEM
-    // =====================================================
-
-    private static ActivityItem CreateActivityItem(
-        AdobeAgreementWorkflow workflow,
-        List<ActivityRecipient> recipients)
-    {
-        var status =
-            NormalizeWorkflowStatus(workflow.Status);
-
-        // A workflow that is not actually archived must
-        // not be presented as fully completed.
-        if (status == "Completed" &&
-            !IsSavedInDocuWare(workflow))
-        {
-            status = "Signed";
-        }
-
-        if (status == "Awaiting Signature" &&
-            recipients.Any(recipient => recipient.IsSigned) &&
-            recipients.Any(recipient => !recipient.IsSigned))
-        {
-            status = "In Progress";
-        }
-
-        // Agreement-level progress:
-        // 0 = not sent / authoring
-        // 1 = emailed
-        // 2 = opened / in progress
-        // 3 = signed
-        // 4 = saved in DocuWare
-        var progress = status switch
-        {
-            "Uploaded" => 0,
-            "Authoring" => 0,
-            "Awaiting Signature" => 1,
-            "In Progress" => 2,
-            "Signed" => 3,
-            "Completed" => 4,
-            "Failed" => 0,
-            _ => 0
-        };
-
-        var finalStep = status switch
-        {
-            "Completed" => "Saved in DocuWare",
-            "Signed" => "Signed - awaiting employee save",
-            "Failed" => "Processing failed",
-            "In Progress" => "Signature in progress",
-            "Awaiting Signature" => "Waiting for signer",
-            "Authoring" => "Authoring - awaiting confirmation",
-            "Uploaded" => "Uploaded - awaiting signature",
-            _ => "Submitted"
-        };
-
-        var dateLabel = status == "Authoring"
-            ? "Created "
-            : "Started ";
-
-        var searchText = string.Join(
-            " ",
-            new[]
-            {
-                workflow.FileName ?? string.Empty,
-                workflow.SignerName ?? string.Empty,
-                workflow.SignerEmail ?? string.Empty,
-                status,
-                string.Join(
-                    " ",
-                    recipients.Select(x => $"{x.Name} {x.Email}"))
-            })
-            .ToLowerInvariant();
-
-        return new ActivityItem(
-            workflow.FileName ?? "Untitled document",
-            status,
-            status.ToLowerInvariant().Replace(" ", "-"),
-            workflow.SentAtUtc,
-            dateLabel,
-            progress,
-            finalStep,
-            recipients,
-            searchText);
     }
 
     // =====================================================
@@ -1270,8 +1752,12 @@ public class IndexModel : PageModel
 
         var workflowsToRefresh = workflows
             .Where(workflow =>
+                !workflow.IsDeleted &&
                 !IsSavedInDocuWare(workflow) &&
-                !string.IsNullOrWhiteSpace(workflow.AgreementId))
+                IsSafeIdentifier(
+                    workflow.AgreementId,
+                    MaxAgreementIdLength))
+            .Take(MaxRecipientRefreshWorkflows)
             .ToList();
 
         if (workflowsToRefresh.Count == 0)
@@ -1296,20 +1782,18 @@ public class IndexModel : PageModel
         catch (Exception ex)
         {
             _logger.LogWarning(
-                ex,
-                "Could not retrieve an Adobe token to refresh recipient statuses for employee {UserId}. Stored recipient details will be displayed.",
-                userId);
+                "Could not retrieve an Adobe token to refresh recipient statuses. Exception type: {ExceptionType}.",
+                ex.GetType().Name);
 
             return result;
         }
 
         if (adobeToken == null ||
-            string.IsNullOrWhiteSpace(adobeToken.AccessToken) ||
-            string.IsNullOrWhiteSpace(adobeToken.ApiAccessPoint))
+            !IsSafeAccessToken(adobeToken.AccessToken) ||
+            !IsSafeIdentifier(adobeToken.ApiAccessPoint, 2048))
         {
             _logger.LogWarning(
-                "Adobe token is unavailable while refreshing recipient statuses for employee {UserId}.",
-                userId);
+                "Adobe token or API access point is unavailable while refreshing recipient statuses.");
 
             return result;
         }
@@ -1323,19 +1807,12 @@ public class IndexModel : PageModel
                 var liveStatuses =
                     await _adobeSignService.GetAgreementRecipientStatusesAsync(
                         workflow.AgreementId!,
-                        adobeToken.AccessToken,
-                        adobeToken.ApiAccessPoint,
+                        adobeToken.AccessToken!,
+                        adobeToken.ApiAccessPoint!,
                         cancellationToken);
 
                 result[workflow.AgreementId!] =
-                    GetActivityRecipients(
-                        workflow,
-                        liveStatuses);
-
-                _logger.LogDebug(
-                    "Refreshed {RecipientCount} recipient statuses for Adobe agreement {AgreementId}.",
-                    result[workflow.AgreementId!].Count,
-                    workflow.AgreementId);
+                    GetActivityRecipients(workflow, liveStatuses);
             }
             catch (OperationCanceledException)
                 when (cancellationToken.IsCancellationRequested)
@@ -1345,9 +1822,8 @@ public class IndexModel : PageModel
             catch (Exception ex)
             {
                 _logger.LogWarning(
-                    ex,
-                    "Could not refresh recipient statuses for Adobe agreement {AgreementId}. Stored recipient details will be displayed.",
-                    workflow.AgreementId);
+                    "Could not refresh recipient statuses for a workflow. Exception type: {ExceptionType}. Stored recipient details will be displayed.",
+                    ex.GetType().Name);
             }
         }
 
@@ -1374,6 +1850,54 @@ public class IndexModel : PageModel
     }
 
     // =====================================================
+    // READ STORED RECIPIENT JSON SAFELY
+    // =====================================================
+
+    private static List<AdobeSignRecipient> ReadStoredRecipients(
+        string? recipientsJson)
+    {
+        if (string.IsNullOrWhiteSpace(recipientsJson) ||
+            recipientsJson.Length > MaxRecipientsJsonLength)
+        {
+            return new List<AdobeSignRecipient>();
+        }
+
+        try
+        {
+            var recipients =
+                JsonSerializer.Deserialize<List<AdobeSignRecipient>>(
+                    recipientsJson,
+                    JsonOptions);
+
+            if (recipients == null)
+            {
+                return new List<AdobeSignRecipient>();
+            }
+
+            return recipients
+                .Take(MaxStoredRecipients)
+                .Where(recipient => recipient != null)
+                .Select(recipient => new AdobeSignRecipient
+                {
+                    Name = CleanDisplayValue(
+                        recipient.Name,
+                        MaxRecipientNameLength,
+                        string.Empty),
+
+                    Email = CleanDisplayValue(
+                        recipient.Email,
+                        MaxRecipientEmailLength,
+                        string.Empty)
+                })
+                .ToList();
+        }
+        catch (JsonException)
+        {
+            return new List<AdobeSignRecipient>();
+        }
+    }
+
+    // =====================================================
     // DESERIALISE RECIPIENTS AND APPLY LIVE STATUS
     // =====================================================
 
@@ -1381,70 +1905,67 @@ public class IndexModel : PageModel
         AdobeAgreementWorkflow workflow,
         IEnumerable<AdobeSignRecipientStatus>? liveStatuses = null)
     {
-        var savedRecipients = new List<AdobeSignRecipient>();
+        var savedRecipients =
+            ReadStoredRecipients(workflow.RecipientsJson);
 
-        // RecipientsJson is the persisted source for all signers.
-        if (!string.IsNullOrWhiteSpace(workflow.RecipientsJson))
-        {
-            try
-            {
-                savedRecipients =
-                    JsonSerializer.Deserialize<List<AdobeSignRecipient>>(
-                        workflow.RecipientsJson,
-                        JsonOptions)
-                    ?? new List<AdobeSignRecipient>();
-            }
-            catch (JsonException)
-            {
-                // Fall back to the legacy single-signer fields below.
-                savedRecipients.Clear();
-            }
-        }
-
-        // Backward compatibility for older single-signer workflows.
         if (savedRecipients.Count == 0)
         {
             savedRecipients.Add(new AdobeSignRecipient
             {
-                Name = string.IsNullOrWhiteSpace(workflow.SignerName)
-                    ? "Not assigned"
-                    : workflow.SignerName,
+                Name = CleanDisplayValue(
+                    workflow.SignerName,
+                    MaxRecipientNameLength,
+                    "Not assigned"),
 
-                Email = workflow.SignerEmail ?? string.Empty
+                Email = CleanDisplayValue(
+                    workflow.SignerEmail,
+                    MaxRecipientEmailLength,
+                    string.Empty)
             });
         }
 
-        var liveByEmail = (liveStatuses ?? Enumerable.Empty<AdobeSignRecipientStatus>())
-            .Where(x => !string.IsNullOrWhiteSpace(x.Email))
-            .GroupBy(
-                x => x.Email.Trim(),
-                StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(
-                group => group.Key,
-                group => group.First(),
-                StringComparer.OrdinalIgnoreCase);
+        var liveByEmail =
+            (liveStatuses ?? Enumerable.Empty<AdobeSignRecipientStatus>())
+                .Where(x =>
+                    !string.IsNullOrWhiteSpace(x.Email) &&
+                    x.Email.Length <= MaxRecipientEmailLength)
+                .GroupBy(
+                    x => x.Email.Trim(),
+                    StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(
+                    group => group.Key,
+                    group => group.First(),
+                    StringComparer.OrdinalIgnoreCase);
 
         return savedRecipients
+            .Take(MaxStoredRecipients)
             .Where(x =>
                 !string.IsNullOrWhiteSpace(x.Email) ||
                 !string.IsNullOrWhiteSpace(x.Name))
             .Select(saved =>
             {
-                var email = saved.Email?.Trim() ?? string.Empty;
+                var email = CleanDisplayValue(
+                    saved.Email,
+                    MaxRecipientEmailLength,
+                    string.Empty);
 
-                liveByEmail.TryGetValue(
-                    email,
-                    out var live);
+                liveByEmail.TryGetValue(email, out var live);
 
-                var rawStatus =
-                    live?.Status ?? "UNKNOWN";
+                var rawStatus = CleanDisplayValue(
+                    live?.Status,
+                    MaxRecipientStatusLength,
+                    "UNKNOWN");
 
                 var name =
                     !string.IsNullOrWhiteSpace(saved.Name)
-                        ? saved.Name.Trim()
-                        : !string.IsNullOrWhiteSpace(live?.Name)
-                            ? live.Name
-                            : "Recipient";
+                        ? CleanDisplayValue(
+                            saved.Name,
+                            MaxRecipientNameLength,
+                            "Recipient")
+                        : CleanDisplayValue(
+                            live?.Name,
+                            MaxRecipientNameLength,
+                            "Recipient");
 
                 return new ActivityRecipient(
                     name,
@@ -1456,63 +1977,44 @@ public class IndexModel : PageModel
             .ToList();
     }
 
+    // =====================================================
+    // CHECK WHETHER A RECIPIENT SIGNED
+    // =====================================================
+
     private static bool IsRecipientSigned(string? status)
     {
         var normalized = status?.Trim();
 
-        // WAITING_FOR_OTHERS means this participant has completed
-        // their own action and Adobe is waiting for later participants.
-        return string.Equals(normalized, "COMPLETED", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(normalized, "SIGNED", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(normalized, "APPROVED", StringComparison.OrdinalIgnoreCase) ||
-               string.Equals(normalized, "WAITING_FOR_OTHERS", StringComparison.OrdinalIgnoreCase);
+        return
+            string.Equals(normalized, "COMPLETED", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(normalized, "SIGNED", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(normalized, "APPROVED", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(normalized, "WAITING_FOR_OTHERS", StringComparison.OrdinalIgnoreCase);
     }
+
+    // =====================================================
+    // RECIPIENT STATUS LABEL
+    // =====================================================
 
     private static string GetRecipientStatusLabel(string? status)
     {
         return status?.Trim().ToUpperInvariant() switch
         {
-            "COMPLETED" or "SIGNED" or "APPROVED" =>
-                "Signed",
-
-            "WAITING_FOR_MY_SIGNATURE" =>
-                "Awaiting signature",
-
-            "NOT_YET_VISIBLE" =>
-                "Waiting for previous signer",
-
-            "WAITING_FOR_OTHERS" =>
-                "Signed — waiting for other signers",
-
-            "WAITING_FOR_MY_APPROVAL" =>
-                "Awaiting approval",
-
-            "WAITING_FOR_MY_ACKNOWLEDGEMENT" =>
-                "Awaiting acknowledgement",
-
-            "WAITING_FOR_MY_ACCEPTANCE" =>
-                "Awaiting acceptance",
-
-            "WAITING_FOR_MY_FORM_FILLING" =>
-                "Awaiting form completion",
-
-            "CANCELLED" or "CANCELED" =>
-                "Cancelled",
-
-            "EXPIRED" =>
-                "Expired",
-
-            "ABORTED" or "REJECTED" or "DECLINED" =>
-                "Signing failed",
-
-            "ACTIVE" =>
-                "Invitation active",
-
-            _ =>
-                "Status unavailable"
+            "COMPLETED" or "SIGNED" or "APPROVED" => "Signed",
+            "WAITING_FOR_MY_SIGNATURE" => "Awaiting signature",
+            "NOT_YET_VISIBLE" => "Waiting for previous signer",
+            "WAITING_FOR_OTHERS" => "Signed — waiting for other signers",
+            "WAITING_FOR_MY_APPROVAL" => "Awaiting approval",
+            "WAITING_FOR_MY_ACKNOWLEDGEMENT" => "Awaiting acknowledgement",
+            "WAITING_FOR_MY_ACCEPTANCE" => "Awaiting acceptance",
+            "WAITING_FOR_MY_FORM_FILLING" => "Awaiting form completion",
+            "CANCELLED" or "CANCELED" => "Cancelled",
+            "EXPIRED" => "Expired",
+            "ABORTED" or "REJECTED" or "DECLINED" => "Signing failed",
+            "ACTIVE" => "Invitation active",
+            _ => "Status unavailable"
         };
     }
-
 }
 
 // =====================================================
@@ -1527,7 +2029,41 @@ public record DashboardDocumentItem(
     string Description,
     bool HasWorkflow,
     string? AgreementId,
-    List<ActivityRecipient> Recipients);
+    List<ActivityRecipient> Recipients,
+    DateTime? SentAtUtc)
+{
+    public DateTime? WorkflowUpdatedAtUtc { get; init; }
+
+    public DateTime? UploadedAtUtc =>
+        Document.CreatedAt ?? SentAtUtc;
+
+    public DateTime? LastModifiedAtUtc =>
+        Document.LastModified ?? WorkflowUpdatedAtUtc;
+
+    // Database ID of the Adobe agreement workflow.
+    public int? WorkflowId { get; init; }
+
+    // True only when a signed PDF is saved locally.
+    public bool CanPreviewSignedPdf { get; init; }
+
+    // True only when Document.Id represents a real DocuWare ID.
+    // False when the ID is only a workflow ID used for display.
+    public bool CanDeleteFromDocuWare { get; init; } = true;
+
+    public bool CanManageSignatures =>
+        HasWorkflow &&
+        !string.IsNullOrWhiteSpace(AgreementId) &&
+        (
+            string.Equals(
+                Status,
+                "Awaiting Signature",
+                StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(
+                Status,
+                "In Progress",
+                StringComparison.OrdinalIgnoreCase)
+        );
+}
 
 public record ActivityRecipient(
     string Name,

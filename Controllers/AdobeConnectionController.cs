@@ -1,5 +1,7 @@
 ﻿
 using System.Security.Claims;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using DocuWareAdobeSignIntegration.Services;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -14,6 +16,11 @@ namespace DocuWareAdobeSignIntegration.Controllers;
 [Route("api/adobeconnection")]
 public class AdobeConnectionController : Controller
 {
+    private const string StateCookieName = "AdobeConnection.OAuthState";
+    private const int StateLifetimeMinutes = 10;
+    private const int MaximumStateLength = 4096;
+    private const int MaximumAuthorizationCodeLength = 8192;
+
     private readonly AdobeAuthService _authService;
     private readonly AdobeTokenStore _tokenStore;
     private readonly IDataProtector _stateProtector;
@@ -39,6 +46,7 @@ public class AdobeConnectionController : Controller
     // ======================================================
 
     [HttpGet("connect")]
+    [ResponseCache(NoStore = true, Location = ResponseCacheLocation.None)]
     public IActionResult Connect()
     {
         var userId = GetCurrentUserId();
@@ -46,17 +54,30 @@ public class AdobeConnectionController : Controller
         var statePayload = JsonSerializer.Serialize(new OAuthState
         {
             UserId = userId,
-            CreatedUtc = DateTime.UtcNow
+            CreatedUtc = DateTimeOffset.UtcNow
         });
 
         var protectedState = _stateProtector.Protect(statePayload);
+
+        // Bind the OAuth state to the browser that initiated the flow.
+        Response.Cookies.Append(
+            StateCookieName,
+            protectedState,
+            new CookieOptions
+            {
+                HttpOnly = true,
+                Secure = true,
+                SameSite = SameSiteMode.Lax,
+                IsEssential = true,
+                MaxAge = TimeSpan.FromMinutes(StateLifetimeMinutes),
+                Path = "/api/adobeconnection/callback"
+            });
 
         var authorizationUrl =
             _authService.BuildAuthorizationUrl(protectedState);
 
         _logger.LogInformation(
-            "Starting Adobe Sign authorization for employee ID: {UserId}",
-            userId);
+            "Starting Adobe Sign authorization.");
 
         return Redirect(authorizationUrl);
     }
@@ -75,84 +96,131 @@ public class AdobeConnectionController : Controller
         [FromQuery] string? error,
         CancellationToken cancellationToken)
     {
-        // Check whether Adobe Sign returned an authorization error.
+        Response.Headers.CacheControl = "no-store, no-cache";
+        Response.Headers.Pragma = "no-cache";
+
         if (!string.IsNullOrWhiteSpace(error))
         {
+            DeleteStateCookie();
+
             _logger.LogWarning(
-                "Adobe Sign authorization was declined or failed. Error: {Error}",
-                error);
+                "Adobe Sign authorization was declined or rejected.");
 
             return BadRequest(
                 "Adobe Sign authorization was declined or failed.");
         }
 
-        // Validate required callback parameters.
         if (string.IsNullOrWhiteSpace(code) ||
             string.IsNullOrWhiteSpace(state))
         {
+            DeleteStateCookie();
+
             _logger.LogWarning(
-                "Adobe Sign callback did not contain the required code and state.");
+                "Adobe Sign callback did not contain the required parameters.");
 
             return BadRequest(
                 "The Adobe authorization response is incomplete.");
         }
 
+        if (code.Length > MaximumAuthorizationCodeLength ||
+            state.Length > MaximumStateLength)
+        {
+            DeleteStateCookie();
+
+            return BadRequest(
+                "The Adobe authorization response is invalid.");
+        }
+
+        // Verify that the callback belongs to the browser
+        // that originally initiated the OAuth connection.
+        if (!Request.Cookies.TryGetValue(
+                StateCookieName,
+                out var cookieState) ||
+            string.IsNullOrWhiteSpace(cookieState) ||
+            !FixedTimeEquals(cookieState, state))
+        {
+            DeleteStateCookie();
+
+            _logger.LogWarning(
+                "Adobe Sign OAuth browser state validation failed.");
+
+            return BadRequest(
+                "Adobe Sign authorization state validation failed. Please try connecting again.");
+        }
+
+        // Consume the cookie so the same browser state cannot
+        // be reused for another callback.
+        DeleteStateCookie();
+
+        OAuthState? stateData;
+
         try
         {
-            // Validate and decrypt the protected OAuth state.
             var payload = _stateProtector.Unprotect(state);
 
-            var stateData =
-                JsonSerializer.Deserialize<OAuthState>(payload);
+            stateData = JsonSerializer.Deserialize<OAuthState>(payload);
+        }
+        catch (Exception ex) when (
+            ex is CryptographicException ||
+            ex is JsonException)
+        {
+            _logger.LogWarning(
+                "Adobe Sign callback contained invalid or expired OAuth state.");
 
-            if (stateData == null ||
-                string.IsNullOrWhiteSpace(stateData.UserId) ||
-                stateData.CreatedUtc == default ||
-                DateTime.UtcNow - stateData.CreatedUtc >
-                    TimeSpan.FromMinutes(10) ||
-                DateTime.UtcNow < stateData.CreatedUtc)
+            return BadRequest(
+                "The Adobe authorization state is invalid or expired.");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+
+        if (stateData == null ||
+            string.IsNullOrWhiteSpace(stateData.UserId) ||
+            stateData.CreatedUtc == default ||
+            stateData.CreatedUtc < now.AddMinutes(-StateLifetimeMinutes) ||
+            stateData.CreatedUtc > now.AddMinutes(1))
+        {
+            return BadRequest(
+                "The Adobe authorization state is invalid or expired.");
+        }
+
+        // The employee ID comes from the protected state,
+        // not from a callback query parameter.
+        var employeeId = stateData.UserId;
+
+        // If an authenticated cookie is present, ensure it belongs
+        // to the employee who initiated the connection.
+        if (User.Identity?.IsAuthenticated == true)
+        {
+            var currentUserId =
+                User.FindFirstValue(ClaimTypes.NameIdentifier) ??
+                User.FindFirstValue("sub");
+
+            if (string.IsNullOrWhiteSpace(currentUserId) ||
+                !string.Equals(
+                    employeeId,
+                    currentUserId,
+                    StringComparison.Ordinal))
             {
                 _logger.LogWarning(
-                    "Adobe Sign callback received invalid or expired OAuth state.");
+                    "Adobe Sign OAuth callback user validation failed.");
 
                 return BadRequest(
-                    "The Adobe authorization state is invalid or expired.");
+                    "The Adobe authorization does not belong to the current employee.");
             }
+        }
 
-            // Recover the employee ID from the protected state.
-            // This is the employee who initiated the connection.
-            var employeeId = stateData.UserId;
-
-            // If a DocuWare authentication cookie is available,
-            // ensure it belongs to the employee who initiated the connection.
-            if (User.Identity?.IsAuthenticated == true)
-            {
-                var currentUserId =
-                    User.FindFirstValue(ClaimTypes.NameIdentifier) ??
-                    User.FindFirstValue("sub");
-
-                if (!string.IsNullOrWhiteSpace(currentUserId) &&
-                    !string.Equals(
-                        employeeId,
-                        currentUserId,
-                        StringComparison.Ordinal))
-                {
-                    _logger.LogWarning(
-                        "Adobe Sign OAuth state did not match the authenticated employee.");
-
-                    return BadRequest(
-                        "The Adobe authorization does not belong to the current employee.");
-                }
-            }
-
-            _logger.LogInformation(
-                "Adobe Sign authorization callback received for employee ID: {UserId}",
-                employeeId);
-
+        try
+        {
             // Exchange the authorization code for Adobe tokens.
             var token = await _authService.ExchangeCodeForTokenAsync(
                 code,
                 cancellationToken);
+
+            if (string.IsNullOrWhiteSpace(token.AccessToken))
+            {
+                throw new InvalidOperationException(
+                    "Adobe Sign did not return an access token.");
+            }
 
             // Resolve the employee's Adobe API access point.
             var apiAccessPoint = token.ApiAccessPoint;
@@ -178,26 +246,25 @@ public class AdobeConnectionController : Controller
                 cancellationToken);
 
             _logger.LogInformation(
-                "Adobe Sign token successfully saved for employee ID: {UserId}",
-                employeeId);
+                "Adobe Sign connection successfully saved for an employee.");
 
-            // Temporary diagnostic response:
-            // We will restore the normal application redirect after testing.
             return Content(
                 "Adobe Sign connected successfully. Your encrypted tokens have been saved.");
         }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
-            // Log the actual exception for diagnosis.
             _logger.LogError(
                 ex,
                 "Adobe Sign connection callback failed.");
 
-            // Temporary diagnostic response:
-            // Do not redirect to the missing Signing page.
             return StatusCode(
                 StatusCodes.Status500InternalServerError,
-                "Adobe Sign connection failed. Check the application console for the detailed error.");
+                "Adobe Sign connection failed. Please try again or contact your administrator.");
         }
     }
 
@@ -218,11 +285,44 @@ public class AdobeConnectionController : Controller
             cancellationToken);
 
         _logger.LogInformation(
-            "Adobe Sign connection removed for employee ID: {UserId}",
-            userId);
+            "Adobe Sign connection removed for an employee.");
 
         return Content(
             "Your Adobe Sign connection has been removed.");
+    }
+
+    // ======================================================
+    // Delete OAuth state cookie
+    // ======================================================
+
+    private void DeleteStateCookie()
+    {
+        Response.Cookies.Delete(
+            StateCookieName,
+            new CookieOptions
+            {
+                HttpOnly = true,
+                Secure = true,
+                SameSite = SameSiteMode.Lax,
+                Path = "/api/adobeconnection/callback"
+            });
+    }
+
+    // ======================================================
+    // Constant-time comparison for OAuth state
+    // ======================================================
+
+    private static bool FixedTimeEquals(
+        string first,
+        string second)
+    {
+        var firstBytes = Encoding.UTF8.GetBytes(first);
+        var secondBytes = Encoding.UTF8.GetBytes(second);
+
+        return firstBytes.Length == secondBytes.Length &&
+               CryptographicOperations.FixedTimeEquals(
+                   firstBytes,
+                   secondBytes);
     }
 
     // ======================================================
@@ -252,6 +352,6 @@ public class AdobeConnectionController : Controller
     {
         public string UserId { get; set; } = string.Empty;
 
-        public DateTime CreatedUtc { get; set; }
+        public DateTimeOffset CreatedUtc { get; set; }
     }
 }

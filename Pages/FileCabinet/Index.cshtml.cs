@@ -1,4 +1,6 @@
+
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Security.Claims;
@@ -20,6 +22,24 @@ namespace DocuWareAdobeSignIntegration.Pages.FileCabinet;
 [Authorize]
 public class IndexModel : PageModel
 {
+    private const int MaxUserIdLength = 450;
+    private const int MaxDisplayedDocuments = 500;
+    private const int MaxAgreementIdLength = 256;
+    private const int MaxDocuWareIdLength = 256;
+    private const int MaxFailureMessageLength = 500;
+    private const int MaxAuditDescriptionLength = 1000;
+
+    private const long MaximumSignedPdfSizeBytes =
+        100L * 1024L * 1024L;
+
+    private static readonly TimeSpan ArchiveLockDuration =
+        TimeSpan.FromMinutes(20);
+
+    private static readonly char[] InvalidFileNameCharacters =
+    {
+        '<', '>', ':', '"', '/', '\\', '|', '?', '*'
+    };
+
     private readonly ApplicationDbContext _db;
     private readonly IAdobeSignedPdfStorage _signedPdfStorage;
     private readonly DocuWareOAuthTokenService _docuWareTokenService;
@@ -37,13 +57,24 @@ public class IndexModel : PageModel
         AdobeSignService adobeSignService,
         ILogger<IndexModel> logger)
     {
-        _db = db;
-        _signedPdfStorage = signedPdfStorage;
-        _docuWareTokenService = docuWareTokenService;
-        _docuWareDocumentService = docuWareDocumentService;
-        _adobeUserTokenService = adobeUserTokenService;
-        _adobeSignService = adobeSignService;
-        _logger = logger;
+        _db = db ?? throw new ArgumentNullException(nameof(db));
+
+        _signedPdfStorage = signedPdfStorage
+            ?? throw new ArgumentNullException(nameof(signedPdfStorage));
+
+        _docuWareTokenService = docuWareTokenService
+            ?? throw new ArgumentNullException(nameof(docuWareTokenService));
+
+        _docuWareDocumentService = docuWareDocumentService
+            ?? throw new ArgumentNullException(nameof(docuWareDocumentService));
+
+        _adobeUserTokenService = adobeUserTokenService
+            ?? throw new ArgumentNullException(nameof(adobeUserTokenService));
+
+        _adobeSignService = adobeSignService
+            ?? throw new ArgumentNullException(nameof(adobeSignService));
+
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     // ------------------------------------------------------
@@ -80,14 +111,52 @@ public class IndexModel : PageModel
                 "Failed",
                 StringComparison.OrdinalIgnoreCase));
 
+    public bool IsLimited { get; private set; }
+
+    // ------------------------------------------------------
+    // Response security headers
+    // ------------------------------------------------------
+
+    private void SetPrivateResponseHeaders()
+    {
+        Response.Headers["Cache-Control"] =
+            "private, no-store, no-cache, max-age=0";
+
+        Response.Headers["Pragma"] = "no-cache";
+        Response.Headers["X-Content-Type-Options"] = "nosniff";
+    }
+
     // ------------------------------------------------------
     // Current employee identity
     // ------------------------------------------------------
 
     private string? GetCurrentUserId()
     {
-        return User.FindFirstValue(ClaimTypes.NameIdentifier)
+        var userId =
+            User.FindFirstValue(ClaimTypes.NameIdentifier)
             ?? User.FindFirstValue("sub");
+
+        if (string.IsNullOrWhiteSpace(userId) ||
+            userId.Length > MaxUserIdLength ||
+            userId.Any(char.IsControl))
+        {
+            return null;
+        }
+
+        return userId;
+    }
+
+    // ------------------------------------------------------
+    // Input validation
+    // ------------------------------------------------------
+
+    private static bool IsValidIdentifier(
+        string? value,
+        int maximumLength)
+    {
+        return !string.IsNullOrWhiteSpace(value) &&
+               value.Length <= maximumLength &&
+               !value.Any(char.IsControl);
     }
 
     // ------------------------------------------------------
@@ -108,27 +177,148 @@ public class IndexModel : PageModel
     }
 
     // ------------------------------------------------------
+    // Safe error handling
+    // ------------------------------------------------------
+
+    private static string SafeFailureMessage(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return "The operation could not be completed.";
+        }
+
+        var safeMessage = new string(
+            message
+                .Where(c =>
+                    !char.IsControl(c) ||
+                    c == ' ')
+                .Take(MaxFailureMessageLength)
+                .ToArray());
+
+        return string.IsNullOrWhiteSpace(safeMessage)
+            ? "The operation could not be completed."
+            : safeMessage;
+    }
+
+    private static string SafeAuditDescription(string? message)
+    {
+        if (string.IsNullOrWhiteSpace(message))
+        {
+            return "The operation could not be completed.";
+        }
+
+        return new string(
+            message
+                .Where(c =>
+                    !char.IsControl(c) ||
+                    c == ' ')
+                .Take(MaxAuditDescriptionLength)
+                .ToArray());
+    }
+
+    // ------------------------------------------------------
+    // Safe filename handling
+    // ------------------------------------------------------
+
+    private static string GetSafePdfFileName(
+        string? originalFileName,
+        int workflowId)
+    {
+        var fileName = originalFileName ?? string.Empty;
+
+        // Remove both Windows and Unix path components.
+        fileName = fileName.Replace('\\', '/');
+
+        var separator = fileName.LastIndexOf('/');
+
+        if (separator >= 0)
+        {
+            fileName = fileName[(separator + 1)..];
+        }
+
+        // Explicitly remove invalid characters for both Windows
+        // and Unix environments.
+        fileName = new string(
+            fileName
+                .Where(c =>
+                    !char.IsControl(c) &&
+                    !InvalidFileNameCharacters.Contains(c) &&
+                    !Path.GetInvalidFileNameChars().Contains(c))
+                .ToArray());
+
+        fileName = fileName.Trim().Trim('.');
+
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            fileName = $"SignedDocument-{workflowId}";
+        }
+
+        if (fileName.Length > 180)
+        {
+            fileName = fileName[..180];
+        }
+
+        if (!fileName.EndsWith(
+            ".pdf",
+            StringComparison.OrdinalIgnoreCase))
+        {
+            fileName += ".pdf";
+        }
+
+        return fileName;
+    }
+
+    // ------------------------------------------------------
+    // PDF validation
+    // ------------------------------------------------------
+
+    private static bool IsValidPdf(byte[]? file)
+    {
+        if (file == null ||
+            file.Length < 5 ||
+            file.LongLength > MaximumSignedPdfSizeBytes)
+        {
+            return false;
+        }
+
+        return file[0] == (byte)'%' &&
+               file[1] == (byte)'P' &&
+               file[2] == (byte)'D' &&
+               file[3] == (byte)'F' &&
+               file[4] == (byte)'-';
+    }
+
+    // ------------------------------------------------------
     // Load File Cabinet
     // ------------------------------------------------------
 
     public async Task<IActionResult> OnGetAsync(
         CancellationToken cancellationToken)
     {
+        SetPrivateResponseHeaders();
+
         var userId = GetCurrentUserId();
 
-        if (string.IsNullOrWhiteSpace(userId))
+        if (userId == null)
         {
             return Challenge();
         }
 
-        // Recycled documents are not displayed in the File Cabinet.
-        Documents = await _db.AdobeAgreementWorkflows
+        var results = await _db.AdobeAgreementWorkflows
             .AsNoTracking()
             .Where(x =>
                 x.UserId == userId &&
                 !x.IsDeleted)
             .OrderByDescending(x => x.SentAtUtc)
+            .ThenByDescending(x => x.Id)
+            .Take(MaxDisplayedDocuments + 1)
             .ToListAsync(cancellationToken);
+
+        IsLimited = results.Count > MaxDisplayedDocuments;
+
+        Documents = results
+            .Take(MaxDisplayedDocuments)
+            .ToList();
 
         return Page();
     }
@@ -141,11 +331,18 @@ public class IndexModel : PageModel
         int id,
         CancellationToken cancellationToken)
     {
+        SetPrivateResponseHeaders();
+
         var userId = GetCurrentUserId();
 
-        if (string.IsNullOrWhiteSpace(userId))
+        if (userId == null)
         {
             return Challenge();
+        }
+
+        if (id <= 0)
+        {
+            return NotFound();
         }
 
         var document = await _db.AdobeAgreementWorkflows
@@ -161,12 +358,10 @@ public class IndexModel : PageModel
             return NotFound();
         }
 
-        // Do not move a document while its DocuWare archive
-        // replacement is actively running.
         if (document.ArchiveInProgress)
         {
             TempData["ErrorMessage"] =
-                "This document is currently being saved to DocuWare. Please try moving it to the Recycle Bin again after that operation finishes.";
+                "This document is currently being saved to DocuWare. Please try again after that operation finishes.";
 
             return RedirectToPage();
         }
@@ -177,16 +372,24 @@ public class IndexModel : PageModel
         document.DeletedAtUtc = deletedAt;
         document.UpdatedAtUtc = deletedAt;
 
+        AuditTrailWriter.Record(
+            _db,
+            document,
+            "MovedToRecycleBin",
+            SafeAuditDescription(
+                "The document workflow was moved to the Recycle Bin."),
+            AuditTrailWriter.GetActorName(User),
+            "Application",
+            actorUserId: userId);
+
         await _db.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation(
-            "Workflow {WorkflowId}, agreement {AgreementId}, was moved to the Recycle Bin by employee {UserId}.",
-            document.Id,
-            document.AgreementId,
-            userId);
+            "Workflow {WorkflowId} was moved to the Recycle Bin.",
+            document.Id);
 
         TempData["SuccessMessage"] =
-            $"'{document.FileName}' was moved to the Recycle Bin. You can permanently delete it from there.";
+            "The document was moved to the Recycle Bin.";
 
         return RedirectToPage();
     }
@@ -199,11 +402,18 @@ public class IndexModel : PageModel
         int id,
         CancellationToken cancellationToken)
     {
+        SetPrivateResponseHeaders();
+
         var userId = GetCurrentUserId();
 
-        if (string.IsNullOrWhiteSpace(userId))
+        if (userId == null)
         {
             return Challenge();
+        }
+
+        if (id <= 0)
+        {
+            return NotFound();
         }
 
         var document = await _db.AdobeAgreementWorkflows
@@ -219,83 +429,93 @@ public class IndexModel : PageModel
             return NotFound();
         }
 
-        if (string.IsNullOrWhiteSpace(document.AgreementId))
+        if (!IsValidIdentifier(
+            document.AgreementId,
+            MaxAgreementIdLength))
         {
             TempData["ErrorMessage"] =
-                "The Adobe Sign agreement ID is missing.";
+                "The Adobe Sign agreement ID is missing or invalid.";
 
             return RedirectToPage();
         }
 
-        // --------------------------------------------------
-        // 1. Check whether the PDF is already saved locally
-        // --------------------------------------------------
-
+        // If a path is already recorded, attempt to open it through
+        // the storage service rather than trusting File.Exists on
+        // a constructed absolute path.
         if (!string.IsNullOrWhiteSpace(document.SignedPdfPath))
         {
             try
             {
-                var existingPath =
-                    _signedPdfStorage.GetAbsolutePath(
-                        document.SignedPdfPath);
+                await using var existingPdf =
+                    _signedPdfStorage.OpenRead(document.SignedPdfPath);
 
-                if (System.IO.File.Exists(existingPath))
+                if (existingPdf.CanRead)
                 {
                     TempData["SuccessMessage"] =
-                        "The signed PDF is already saved locally. You can download it or save it to DocuWare.";
+                        "The signed PDF is already saved locally.";
 
                     return RedirectToPage();
                 }
-
+            }
+            catch (FileNotFoundException)
+            {
                 _logger.LogWarning(
-                    "Stored signed PDF is missing for workflow {WorkflowId}. A new download will be attempted.",
+                    "Stored signed PDF is missing for workflow {WorkflowId}.",
                     document.Id);
-
-                document.SignedPdfPath = null;
-                document.SignedPdfSavedAtUtc = null;
-                document.SignedPdfSizeBytes = null;
-
-                await _db.SaveChangesAsync(cancellationToken);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                _logger.LogWarning(
+                    "Stored signed PDF directory is missing for workflow {WorkflowId}.",
+                    document.Id);
+            }
+            catch (OperationCanceledException)
+                when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
                 _logger.LogError(
-                    ex,
-                    "Could not validate local PDF storage for workflow {WorkflowId}.",
-                    document.Id);
+                    "Could not validate local PDF storage for workflow {WorkflowId}. Exception type: {ExceptionType}.",
+                    document.Id,
+                    ex.GetType().Name);
 
                 TempData["ErrorMessage"] =
                     "The existing local PDF could not be checked. Please try again.";
 
                 return RedirectToPage();
             }
+
+            // The stored file is missing. Clear the stale reference.
+            document.SignedPdfPath = null;
+            document.SignedPdfSavedAtUtc = null;
+            document.SignedPdfSizeBytes = null;
+
+            document.UpdatedAtUtc = DateTime.UtcNow;
+
+            await _db.SaveChangesAsync(cancellationToken);
         }
 
         try
         {
-            // --------------------------------------------------
-            // 2. Get employee's Adobe Sign token
-            // --------------------------------------------------
-
             var adobeToken =
                 await _adobeUserTokenService.GetValidTokenAsync(
                     userId,
                     cancellationToken);
 
-            if (string.IsNullOrWhiteSpace(adobeToken.AccessToken) ||
+            if (adobeToken == null ||
+                string.IsNullOrWhiteSpace(adobeToken.AccessToken) ||
                 string.IsNullOrWhiteSpace(adobeToken.ApiAccessPoint))
             {
                 throw new InvalidOperationException(
-                    "Your Adobe Sign connection is incomplete. Please reconnect Adobe Sign.");
+                    "The Adobe Sign connection is incomplete.");
             }
 
-            // --------------------------------------------------
-            // 3. Check agreement status with Adobe Sign
-            // --------------------------------------------------
-
+            // Verify the agreement status directly with Adobe.
             var adobeStatus =
                 await _adobeSignService.GetAgreementStatusAsync(
-                    document.AgreementId,
+                    document.AgreementId!,
                     adobeToken.AccessToken,
                     adobeToken.ApiAccessPoint,
                     cancellationToken);
@@ -311,69 +531,73 @@ public class IndexModel : PageModel
                 }
 
                 TempData["ErrorMessage"] =
-                    $"The agreement is not ready to save yet. Current Adobe Sign status: {adobeStatus ?? "Unknown"}. The signed PDF can only be downloaded after all required signatures are completed.";
+                    "The agreement is not ready to save yet. Adobe Sign must report that all required signatures are completed.";
 
                 return RedirectToPage();
             }
 
-            // --------------------------------------------------
-            // 4. Download completed signed PDF from Adobe Sign
-            // --------------------------------------------------
-
+            // Download the signed PDF.
             var signedPdf =
                 await _adobeSignService.DownloadSignedDocumentAsync(
-                    document.AgreementId,
+                    document.AgreementId!,
                     adobeToken.AccessToken,
                     adobeToken.ApiAccessPoint,
                     cancellationToken);
 
-            if (signedPdf == null || signedPdf.Length == 0)
+            if (!IsValidPdf(signedPdf))
             {
                 throw new InvalidOperationException(
-                    "Adobe Sign returned an empty signed PDF.");
+                    "The downloaded signed PDF is invalid, empty, or exceeds the permitted size.");
             }
 
-            // --------------------------------------------------
-            // 5. Save the PDF in local File Cabinet storage
-            // --------------------------------------------------
-
+            // Save through the dedicated storage service.
             var relativePath =
                 await _signedPdfStorage.SaveAsync(
                     userId,
-                    document.AgreementId,
-                    signedPdf,
+                    document.AgreementId!,
+                    signedPdf!,
                     cancellationToken);
 
-            if (string.IsNullOrWhiteSpace(relativePath))
+            if (string.IsNullOrWhiteSpace(relativePath) ||
+                relativePath.Length > 1024 ||
+                relativePath.Any(char.IsControl))
             {
                 throw new InvalidOperationException(
-                    "The signed PDF storage service did not return a valid file path.");
+                    "The signed PDF storage operation did not return a valid path.");
             }
 
-            // --------------------------------------------------
-            // 6. Update database
-            // --------------------------------------------------
-
             var savedAt = DateTime.UtcNow;
+            var previousStatus = document.Status;
 
             document.SignedPdfPath = relativePath;
             document.SignedPdfSavedAtUtc = savedAt;
-            document.SignedPdfSizeBytes = signedPdf.LongLength;
+            document.SignedPdfSizeBytes = signedPdf!.LongLength;
 
             document.Status = "Signed";
             document.FailureMessage = null;
             document.UpdatedAtUtc = savedAt;
 
+            AuditTrailWriter.Record(
+                _db,
+                document,
+                "SignedPdfSaved",
+                SafeAuditDescription(
+                    $"The completed signed PDF was saved in the local File Cabinet ({signedPdf.LongLength:N0} bytes)."),
+                AuditTrailWriter.GetActorName(User),
+                "AdobeSign",
+                actorUserId: userId,
+                previousStatus: previousStatus,
+                newStatus: document.Status);
+
             await _db.SaveChangesAsync(cancellationToken);
 
             _logger.LogInformation(
-                "Signed PDF saved locally for workflow {WorkflowId}, agreement {AgreementId}. Size: {SizeBytes} bytes.",
+                "Signed PDF saved for workflow {WorkflowId}. Size: {SizeBytes} bytes.",
                 document.Id,
-                document.AgreementId,
                 signedPdf.LongLength);
 
             TempData["SuccessMessage"] =
-                "The signed PDF was successfully saved to the local File Cabinet. You can now download it or separately save it to DocuWare.";
+                "The signed PDF was successfully saved to the local File Cabinet.";
         }
         catch (OperationCanceledException)
             when (cancellationToken.IsCancellationRequested)
@@ -383,27 +607,40 @@ public class IndexModel : PageModel
         catch (Exception ex)
         {
             _logger.LogError(
-                ex,
-                "Failed to download and save signed PDF for workflow {WorkflowId}.",
-                document.Id);
+                "Failed to download and save signed PDF for workflow {WorkflowId}. Exception type: {ExceptionType}.",
+                document.Id,
+                ex.GetType().Name);
+
+            var previousStatus = document.Status;
 
             document.FailureMessage =
-                ex.Message.Length > 2000
-                    ? ex.Message[..2000]
-                    : ex.Message;
+                SafeFailureMessage(
+                    "The signed PDF could not be downloaded or saved locally.");
 
             document.UpdatedAtUtc = DateTime.UtcNow;
 
             try
             {
-                await _db.SaveChangesAsync(cancellationToken);
+                AuditTrailWriter.Record(
+                    _db,
+                    document,
+                    "SignedPdfSaveFailed",
+                    SafeAuditDescription(
+                        "The signed PDF could not be downloaded or saved locally."),
+                    AuditTrailWriter.GetActorName(User),
+                    "AdobeSign",
+                    actorUserId: userId,
+                    previousStatus: previousStatus,
+                    newStatus: previousStatus);
+
+                await _db.SaveChangesAsync(CancellationToken.None);
             }
             catch (Exception saveException)
             {
                 _logger.LogError(
-                    saveException,
-                    "Could not save local PDF failure status for workflow {WorkflowId}.",
-                    document.Id);
+                    "Could not save the PDF failure status or audit event for workflow {WorkflowId}. Exception type: {ExceptionType}.",
+                    document.Id,
+                    saveException.GetType().Name);
             }
 
             TempData["ErrorMessage"] =
@@ -421,11 +658,18 @@ public class IndexModel : PageModel
         int id,
         CancellationToken cancellationToken)
     {
+        SetPrivateResponseHeaders();
+
         var userId = GetCurrentUserId();
 
-        if (string.IsNullOrWhiteSpace(userId))
+        if (userId == null)
         {
             return Challenge();
+        }
+
+        if (id <= 0)
+        {
+            return NotFound();
         }
 
         var document = await _db.AdobeAgreementWorkflows
@@ -450,32 +694,37 @@ public class IndexModel : PageModel
 
         try
         {
-            var stream =
-                _signedPdfStorage.OpenRead(
-                    document.SignedPdfPath);
+            var stream = _signedPdfStorage.OpenRead(
+                document.SignedPdfPath);
 
-            var downloadFileName =
-                Path.GetFileName(document.FileName);
-
-            if (string.IsNullOrWhiteSpace(downloadFileName))
+            if (stream == null || !stream.CanRead)
             {
-                downloadFileName =
-                    $"SignedDocument-{document.Id}.pdf";
+                stream?.Dispose();
+
+                return NotFound(
+                    "The signed PDF is not available in local storage.");
             }
 
-            if (!downloadFileName.EndsWith(
-                ".pdf",
-                StringComparison.OrdinalIgnoreCase))
-            {
-                downloadFileName += ".pdf";
-            }
+            var downloadFileName = GetSafePdfFileName(
+                document.FileName,
+                document.Id);
 
             return File(
                 stream,
                 "application/pdf",
                 downloadFileName);
         }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (FileNotFoundException)
+        {
+            return NotFound(
+                "The signed PDF file could not be found in local storage.");
+        }
+        catch (DirectoryNotFoundException)
         {
             return NotFound(
                 "The signed PDF file could not be found in local storage.");
@@ -483,14 +732,106 @@ public class IndexModel : PageModel
         catch (Exception ex)
         {
             _logger.LogError(
-                ex,
-                "Failed to download signed PDF for workflow {WorkflowId}.",
-                id);
+                "Failed to download signed PDF for workflow {WorkflowId}. Exception type: {ExceptionType}.",
+                id,
+                ex.GetType().Name);
 
             TempData["ErrorMessage"] =
                 "The signed PDF could not be downloaded. Please try again.";
 
             return RedirectToPage();
+        }
+    }
+
+    // ------------------------------------------------------
+    // Preview locally saved signed PDF in the browser
+    // ------------------------------------------------------
+
+    public async Task<IActionResult> OnGetPreviewAsync(
+        int id,
+        CancellationToken cancellationToken)
+    {
+        SetPrivateResponseHeaders();
+
+        var userId = GetCurrentUserId();
+
+        if (userId == null)
+        {
+            return Challenge();
+        }
+
+        if (id <= 0)
+        {
+            return NotFound();
+        }
+
+        // Only retrieve workflows belonging to the signed-in user.
+        var document = await _db.AdobeAgreementWorkflows
+            .AsNoTracking()
+            .SingleOrDefaultAsync(
+                x =>
+                    x.Id == id &&
+                    x.UserId == userId &&
+                    !x.IsDeleted,
+                cancellationToken);
+
+        if (document == null)
+        {
+            return NotFound();
+        }
+
+        if (string.IsNullOrWhiteSpace(document.SignedPdfPath) ||
+            document.SignedPdfPath.Length > 1024 ||
+            document.SignedPdfPath.Any(char.IsControl))
+        {
+            return NotFound(
+                "The signed PDF is not available.");
+        }
+
+        try
+        {
+            var stream = _signedPdfStorage.OpenRead(
+                document.SignedPdfPath);
+
+            if (stream == null || !stream.CanRead)
+            {
+                stream?.Dispose();
+
+                return NotFound(
+                    "The signed PDF is not available.");
+            }
+
+            // Tell the browser to display the PDF rather than download it.
+            Response.Headers["Content-Disposition"] = "inline";
+
+            return File(
+                stream,
+                "application/pdf");
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (FileNotFoundException)
+        {
+            return NotFound(
+                "The signed PDF could not be found.");
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return NotFound(
+                "The signed PDF could not be found.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                "Failed to preview signed PDF for workflow {WorkflowId}. Exception type: {ExceptionType}.",
+                id,
+                ex.GetType().Name);
+
+            return StatusCode(
+                Microsoft.AspNetCore.Http.StatusCodes.Status500InternalServerError);
         }
     }
 
@@ -502,11 +843,18 @@ public class IndexModel : PageModel
         int id,
         CancellationToken cancellationToken)
     {
+        SetPrivateResponseHeaders();
+
         var userId = GetCurrentUserId();
 
-        if (string.IsNullOrWhiteSpace(userId))
+        if (userId == null)
         {
             return Challenge();
+        }
+
+        if (id <= 0)
+        {
+            return NotFound();
         }
 
         var document = await _db.AdobeAgreementWorkflows
@@ -522,11 +870,10 @@ public class IndexModel : PageModel
             return NotFound();
         }
 
-        // --------------------------------------------------
-        // 1. Validate local signed PDF and DocuWare identifiers
-        // --------------------------------------------------
-
-        if (string.IsNullOrWhiteSpace(document.SignedPdfPath))
+        // Validate the stored PDF reference.
+        if (string.IsNullOrWhiteSpace(document.SignedPdfPath) ||
+            document.SignedPdfPath.Length > 1024 ||
+            document.SignedPdfPath.Any(char.IsControl))
         {
             TempData["ErrorMessage"] =
                 "Save the signed PDF to the local File Cabinet before saving it to DocuWare.";
@@ -534,25 +881,25 @@ public class IndexModel : PageModel
             return RedirectToPage();
         }
 
-        if (string.IsNullOrWhiteSpace(document.OriginalDocumentId))
+        if (!IsValidIdentifier(
+            document.OriginalDocumentId,
+            MaxDocuWareIdLength))
         {
             TempData["ErrorMessage"] =
-                "The original DocuWare document ID is missing.";
+                "The original DocuWare document ID is missing or invalid.";
 
             return RedirectToPage();
         }
 
-        if (string.IsNullOrWhiteSpace(document.SectionId))
+        if (!IsValidIdentifier(
+            document.SectionId,
+            MaxDocuWareIdLength))
         {
             TempData["ErrorMessage"] =
-                "The original DocuWare document section ID is missing. The document cannot be replaced.";
+                "The original DocuWare document section ID is missing or invalid.";
 
             return RedirectToPage();
         }
-
-        // --------------------------------------------------
-        // 2. Check whether it is already archived
-        // --------------------------------------------------
 
         if (document.IsArchived)
         {
@@ -562,47 +909,47 @@ public class IndexModel : PageModel
             return RedirectToPage();
         }
 
-        // --------------------------------------------------
-        // 3. Check that the local file exists
-        // --------------------------------------------------
-
+        // Verify the local file can be opened through the storage service.
         try
         {
-            var absolutePath =
-                _signedPdfStorage.GetAbsolutePath(
-                    document.SignedPdfPath);
+            await using var validationStream =
+                _signedPdfStorage.OpenRead(document.SignedPdfPath);
 
-            if (!System.IO.File.Exists(absolutePath))
+            if (!validationStream.CanRead)
             {
                 TempData["ErrorMessage"] =
-                    "The locally saved signed PDF could not be found. Please download it again from Adobe Sign.";
+                    "The locally saved signed PDF cannot be read. Please save it again from Adobe Sign.";
 
                 return RedirectToPage();
             }
         }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogError(
-                ex,
-                "Could not validate the stored PDF path for workflow {WorkflowId}.",
-                document.Id);
+                "Could not validate the stored PDF for workflow {WorkflowId}. Exception type: {ExceptionType}.",
+                document.Id,
+                ex.GetType().Name);
 
             TempData["ErrorMessage"] =
-                "The stored PDF path is invalid. Please save the signed PDF locally again.";
+                "The stored PDF could not be validated. Please save it again from Adobe Sign.";
 
             return RedirectToPage();
         }
 
-        // --------------------------------------------------
-        // 4. Prevent concurrent archive attempts
-        // --------------------------------------------------
-
+        // Check for an active or stale archive attempt.
         var now = DateTime.UtcNow;
-        var staleBefore = now.AddMinutes(-20);
+        var staleBefore = now.Subtract(ArchiveLockDuration);
 
+        // If the timestamp is missing, treat the lock as active.
+        // This avoids silently overriding an unknown in-progress state.
         if (document.ArchiveInProgress &&
-            document.LastArchiveAttemptUtc.HasValue &&
-            document.LastArchiveAttemptUtc.Value > staleBefore)
+            (!document.LastArchiveAttemptUtc.HasValue ||
+             document.LastArchiveAttemptUtc.Value > staleBefore))
         {
             TempData["ErrorMessage"] =
                 "This document is already being saved to DocuWare. Please wait before trying again.";
@@ -610,12 +957,17 @@ public class IndexModel : PageModel
             return RedirectToPage();
         }
 
-        // --------------------------------------------------
-        // 5. Mark archive operation as in progress
-        // --------------------------------------------------
+        if (document.ArchiveAttempts < 0 ||
+            document.ArchiveAttempts == int.MaxValue)
+        {
+            TempData["ErrorMessage"] =
+                "The archive attempt limit has been reached. Please contact an administrator.";
 
+            return RedirectToPage();
+        }
+
+        // Mark the archive operation as in progress.
         var previousArchiveStatus = document.DocuWareArchiveStatus;
-        var previousArchiveError = document.DocuWareArchiveError;
 
         document.DocuWareArchiveStatus = "Processing";
         document.DocuWareArchiveError = null;
@@ -624,14 +976,23 @@ public class IndexModel : PageModel
         document.LastArchiveAttemptUtc = now;
         document.UpdatedAtUtc = now;
 
+        AuditTrailWriter.Record(
+            _db,
+            document,
+            "DocuWareArchiveStarted",
+            SafeAuditDescription(
+                $"Attempt {document.ArchiveAttempts} started to replace the original DocuWare document section with the signed PDF."),
+            AuditTrailWriter.GetActorName(User),
+            "Application",
+            actorUserId: userId,
+            previousStatus: previousArchiveStatus,
+            newStatus: "Processing");
+
         await _db.SaveChangesAsync(cancellationToken);
 
         try
         {
-            // --------------------------------------------------
-            // 6. Obtain employee's DocuWare access token
-            // --------------------------------------------------
-
+            // Obtain the user's DocuWare access token.
             var docuWareAccessToken =
                 await _docuWareTokenService.GetValidAccessTokenAsync(
                     userId,
@@ -643,50 +1004,32 @@ public class IndexModel : PageModel
                     "A valid DocuWare access token could not be obtained.");
             }
 
-            // --------------------------------------------------
-            // 7. Open locally saved signed PDF
-            // --------------------------------------------------
-
+            // Open the stored signed PDF.
             await using var signedPdfStream =
                 _signedPdfStorage.OpenRead(
                     document.SignedPdfPath);
 
-            // --------------------------------------------------
-            // 8. Prepare replacement filename
-            // --------------------------------------------------
-
-            var replacementFileName =
-                Path.GetFileName(document.FileName);
-
-            if (string.IsNullOrWhiteSpace(replacementFileName))
+            if (!signedPdfStream.CanRead)
             {
-                replacementFileName =
-                    $"SignedDocument-{document.Id}.pdf";
+                throw new InvalidOperationException(
+                    "The stored signed PDF cannot be read.");
             }
 
-            if (!replacementFileName.EndsWith(
-                ".pdf",
-                StringComparison.OrdinalIgnoreCase))
-            {
-                replacementFileName += ".pdf";
-            }
+            // Prepare a safe replacement filename.
+            var replacementFileName = GetSafePdfFileName(
+                document.FileName,
+                document.Id);
 
-            // --------------------------------------------------
-            // 9. Replace original DocuWare document section
-            // --------------------------------------------------
-
+            // Replace the original DocuWare document section.
             await _docuWareDocumentService.ReplaceDocumentSectionAsync(
-                document.OriginalDocumentId,
-                document.SectionId,
+                document.OriginalDocumentId!,
+                document.SectionId!,
                 signedPdfStream,
                 replacementFileName,
                 docuWareAccessToken,
                 cancellationToken);
 
-            // --------------------------------------------------
-            // 10. Record successful DocuWare archive
-            // --------------------------------------------------
-
+            // Record successful archive.
             var archivedAt = DateTime.UtcNow;
 
             document.ArchivedDocumentId =
@@ -700,39 +1043,66 @@ public class IndexModel : PageModel
             document.ArchiveInProgress = false;
 
             document.Status = "Completed";
-
             document.FailureMessage = null;
             document.UpdatedAtUtc = archivedAt;
+
+            AuditTrailWriter.Record(
+                _db,
+                document,
+                "DocuWareArchiveSucceeded",
+                SafeAuditDescription(
+                    "The signed PDF was successfully saved to the original DocuWare document. The original document ID was preserved."),
+                AuditTrailWriter.GetActorName(User),
+                "DocuWare",
+                actorUserId: userId,
+                previousStatus: "Processing",
+                newStatus: "Saved");
 
             await _db.SaveChangesAsync(cancellationToken);
 
             _logger.LogInformation(
-                "Signed PDF for workflow {WorkflowId} replaced the original section in DocuWare document {DocumentId} for employee {UserId}.",
-                document.Id,
-                document.OriginalDocumentId,
-                userId);
+                "Signed PDF for workflow {WorkflowId} was saved to DocuWare.",
+                document.Id);
 
             TempData["SuccessMessage"] =
-                "The signed PDF was successfully saved to the original DocuWare document. The original DocuWare document ID has been preserved.";
+                "The signed PDF was successfully saved to the original DocuWare document.";
         }
         catch (OperationCanceledException)
             when (cancellationToken.IsCancellationRequested)
         {
-            document.DocuWareArchiveStatus = previousArchiveStatus;
-            document.DocuWareArchiveError = previousArchiveError;
-            document.ArchiveInProgress = false;
+            // The external DocuWare operation may have completed even
+            // if this request was cancelled before receiving its response.
+            // Keep the Processing lock so another request does not
+            // immediately submit a potentially duplicate replacement.
+            document.DocuWareArchiveStatus = "Processing";
+            document.DocuWareArchiveError =
+                "The archive operation was interrupted. Its final status must be checked before retrying.";
+
+            document.ArchiveInProgress = true;
             document.UpdatedAtUtc = DateTime.UtcNow;
 
             try
             {
+                AuditTrailWriter.Record(
+                    _db,
+                    document,
+                    "DocuWareArchiveInterrupted",
+                    SafeAuditDescription(
+                        "The DocuWare archive request was interrupted. The operation may require status verification before retrying."),
+                    AuditTrailWriter.GetActorName(User),
+                    "DocuWare",
+                    actorUserId: userId,
+                    previousStatus: "Processing",
+                    newStatus: "Processing");
+
                 await _db.SaveChangesAsync(CancellationToken.None);
             }
             catch (Exception saveException)
             {
                 _logger.LogError(
-                    saveException,
-                    "Could not reset archive state after cancellation for workflow {WorkflowId}.",
-                    document.Id);
+                    "Could not persist the interrupted archive state for workflow {WorkflowId}. Exception type: {ExceptionType}.",
+                    document.Id,
+                    saveException.GetType().Name);
             }
 
             throw;
@@ -740,35 +1110,45 @@ public class IndexModel : PageModel
         catch (Exception ex)
         {
             _logger.LogError(
-                ex,
-                "Failed to save signed PDF for workflow {WorkflowId} to DocuWare document {DocumentId}.",
+                "Failed to save signed PDF for workflow {WorkflowId} to DocuWare. Exception type: {ExceptionType}.",
                 document.Id,
-                document.OriginalDocumentId);
+                ex.GetType().Name);
 
             document.DocuWareArchiveStatus = "Failed";
 
             document.DocuWareArchiveError =
-                ex.Message.Length > 4000
-                    ? ex.Message[..4000]
-                    : ex.Message;
+                SafeFailureMessage(
+                    "The signed PDF could not be saved to DocuWare.");
 
             document.ArchiveInProgress = false;
             document.UpdatedAtUtc = DateTime.UtcNow;
 
             try
             {
+                AuditTrailWriter.Record(
+                    _db,
+                    document,
+                    "DocuWareArchiveFailed",
+                    SafeAuditDescription(
+                        "The signed PDF could not be saved to DocuWare."),
+                    AuditTrailWriter.GetActorName(User),
+                    "DocuWare",
+                    actorUserId: userId,
+                    previousStatus: "Processing",
+                    newStatus: "Failed");
+
                 await _db.SaveChangesAsync(CancellationToken.None);
             }
             catch (Exception saveException)
             {
                 _logger.LogError(
-                    saveException,
-                    "Could not save DocuWare archive failure status for workflow {WorkflowId}.",
-                    document.Id);
+                    "Could not save DocuWare archive failure status or audit event for workflow {WorkflowId}. Exception type: {ExceptionType}.",
+                    document.Id,
+                    saveException.GetType().Name);
             }
 
             TempData["ErrorMessage"] =
-                "The signed PDF remains safely saved in the local File Cabinet, but DocuWare could not be updated. You can retry the DocuWare save.";
+                "The signed PDF remains saved in the local File Cabinet, but DocuWare could not be updated. You can retry the DocuWare save.";
         }
 
         return RedirectToPage();
@@ -780,7 +1160,8 @@ public class IndexModel : PageModel
 
     public static string FormatFileSize(long? sizeInBytes)
     {
-        if (!sizeInBytes.HasValue || sizeInBytes.Value <= 0)
+        if (!sizeInBytes.HasValue ||
+            sizeInBytes.Value <= 0)
         {
             return "Unknown size";
         }

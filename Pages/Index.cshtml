@@ -1,5 +1,6 @@
 @page
 @model DocuWareAdobeSignIntegration.Pages.IndexModel
+
 @using System
 @using System.Linq
 @using DocuWareAdobeSignIntegration.Helpers
@@ -7,14 +8,14 @@
 @{
     ViewData["Title"] = "Dashboard";
 
-    // Only active workflows belong on this dashboard.
-    // Successfully archived documents are displayed on the Completed page.
     var activeStatuses = new[]
     {
         "Uploaded",
         "Authoring",
         "Awaiting Signature",
         "In Progress",
+        "Signed",
+        "Completed",
         "Failed"
     };
 
@@ -31,22 +32,445 @@
                 i.Document.Name)
         })
         .ToList();
+
+    // Completed workflows are represented by their saved File Cabinet record.
+    var completedWorkflowIds = Model.CompletedDocuments
+        .Where(i => i.WorkflowId.HasValue)
+        .Select(i => i.WorkflowId!.Value)
+        .ToHashSet();
+
+    // UploadedDocuments uses the same workflow population as the File Cabinet
+    // TotalDocuments calculation. A workflow may also be completed.
+    var uploadedWorkflowIds = Model.UploadedDocuments
+        .Where(i => i.WorkflowId.HasValue)
+        .Select(i => i.WorkflowId!.Value)
+        .ToHashSet();
+
+    // Prefer saved workflow records over their live DocuWare tracking copies.
+    // Completed has precedence over Uploaded, which has precedence over live rows.
+    var workflowIdsRepresentedBySavedItems = completedWorkflowIds
+        .Union(uploadedWorkflowIds)
+        .ToHashSet();
+
+    var trackingItems = Model.DocumentTrackingDocuments
+        .Where(i =>
+            !i.WorkflowId.HasValue ||
+            !workflowIdsRepresentedBySavedItems.Contains(i.WorkflowId.Value))
+        .Concat(Model.UploadedDocuments
+            .Where(i =>
+                !i.WorkflowId.HasValue ||
+                !completedWorkflowIds.Contains(i.WorkflowId.Value)))
+        .Concat(Model.CompletedDocuments)
+        .Select(i => new
+        {
+            Item = i,
+            Cat = DocumentCategorizer.Resolve(
+                i.Document.Category,
+                i.Document.CategoryClass,
+                i.Document.Name)
+        })
+        .ToList();
+
+    var requestedStatus =
+        ViewContext.HttpContext.Request.Query["status"].ToString();
+
+    var initialFilter = activeStatuses.FirstOrDefault(status =>
+        string.Equals(
+            status,
+            requestedStatus,
+            StringComparison.OrdinalIgnoreCase))
+        ?? "all";
+
+    var isInitialCompletedView =
+        string.Equals(
+            initialFilter,
+            "Completed",
+            StringComparison.OrdinalIgnoreCase);
+
+    var isInitialUploadedView =
+        string.Equals(
+            initialFilter,
+            "Uploaded",
+            StringComparison.OrdinalIgnoreCase);
+
+    var isInitialTableView =
+        isInitialCompletedView || isInitialUploadedView;
 }
 
 <style>
-    .signer-progress-list {
+    /* =====================================================
+           HORIZONTAL DOCUMENT SIGNING CARDS
+           ===================================================== */
+
+    .docuware-card-grid {
         display: flex;
         flex-direction: column;
+        gap: 18px;
+        width: 100%;
+    }
+
+    /* =====================================================
+           DOCUMENT TRACKING - SEPARATE ACTION BUTTONS
+           ===================================================== */
+
+    .document-tracking-section .tracking-action {
+        display: flex;
+        flex-direction: column;
+        align-items: stretch;
+        gap: 8px;
+        min-width: 145px;
+        white-space: normal;
+    }
+
+        .document-tracking-section .tracking-action form {
+            display: block;
+            width: 100%;
+            margin: 0;
+            padding: 0;
+        }
+
+    .document-tracking-section .tracking-action-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        width: 100%;
+        min-height: 36px;
+        padding: 8px 11px;
+        border: 1px solid transparent;
+        border-radius: 7px;
+        font-family: inherit;
+        font-size: 12px;
+        font-weight: 650;
+        line-height: 1.2;
+        text-decoration: none;
+        text-align: center;
+        white-space: nowrap;
+        cursor: pointer;
+        transition: background .2s ease, border-color .2s ease, color .2s ease, transform .2s ease;
+    }
+
+        .document-tracking-section .tracking-action-button i {
+            font-size: 14px;
+        }
+
+    .document-tracking-section .tracking-manage-button {
+        border-color: rgba(155,123,255,.4);
+        background: rgba(155,123,255,.13);
+        color: #c5b4ff;
+    }
+
+        .document-tracking-section .tracking-manage-button:hover {
+            border-color: #9b7bff;
+            background: rgba(155,123,255,.25);
+            color: #ffffff;
+            text-decoration: none;
+            transform: translateY(-1px);
+        }
+
+    .document-tracking-section .tracking-file-button {
+        border-color: rgba(65,145,255,.4);
+        background: rgba(65,145,255,.12);
+        color: #8fc2ff;
+    }
+
+        .document-tracking-section .tracking-file-button:hover {
+            border-color: #4191ff;
+            background: rgba(65,145,255,.24);
+            color: #ffffff;
+            text-decoration: none;
+            transform: translateY(-1px);
+        }
+
+    .document-tracking-section .tracking-delete-button {
+        appearance: none;
+        -webkit-appearance: none;
+        border-color: rgba(255,101,119,.4);
+        background: rgba(255,101,119,.10);
+        color: #ff8996;
+    }
+
+        .document-tracking-section .tracking-delete-button:hover {
+            border-color: #ff6577;
+            background: rgba(255,101,119,.22);
+            color: #ffffff;
+            transform: translateY(-1px);
+        }
+
+    .document-tracking-section .tracking-action-button:focus-visible {
+        outline: 2px solid #9b7bff;
+        outline-offset: 3px;
+    }
+
+    .document-tracking-section .tracking-action-button:disabled {
+        opacity: .6;
+        cursor: wait;
+        pointer-events: none;
+        transform: none;
+    }
+
+    /* =====================================================
+           DOCUMENT CARDS
+           ===================================================== */
+
+    .docuware-card {
+        display: grid;
+        grid-template-columns: minmax(0, .85fr) minmax(0, 1.65fr);
+        grid-template-areas:
+            "header progress"
+            "details progress";
+        gap: 16px 28px;
+        align-items: stretch;
+        width: 100%;
+        min-width: 0;
+        padding: 22px 24px;
+        border: 1px solid rgba(255,255,255,.10);
+        border-radius: 16px;
+        background: rgba(255,255,255,.035);
+        box-shadow: 0 4px 16px rgba(0,0,0,.12);
+        transition: border-color .2s ease, transform .2s ease, box-shadow .2s ease;
+    }
+
+        .docuware-card:hover {
+            border-color: rgba(155,123,255,.35);
+            box-shadow: 0 8px 24px rgba(0,0,0,.18);
+            transform: translateY(-2px);
+        }
+
+        .docuware-card > hr {
+            display: none;
+        }
+
+    .docuware-card-header {
+        grid-area: header;
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        min-width: 0;
+        height: 100%;
+    }
+
+    .docuware-file-icon {
+        flex: 0 0 44px;
+        width: 44px;
+        height: 44px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 12px;
+        background: rgba(155,123,255,.13);
+        color: #b8a3ff;
+        font-size: 22px;
+    }
+
+    .docuware-file-info {
+        flex: 1 1 auto;
+        min-width: 0;
+    }
+
+        .docuware-file-info h3 {
+            margin: 0 0 7px;
+            font-size: 15px;
+            font-weight: 700;
+            line-height: 1.45;
+            overflow-wrap: anywhere;
+        }
+
+        .docuware-file-info > span {
+            display: block;
+            margin-top: 5px;
+            color: #9da5ba;
+            font-size: 11px;
+            overflow-wrap: anywhere;
+        }
+
+        .docuware-file-info .document-category-badge {
+            display: inline-flex;
+            margin-top: 9px;
+        }
+
+    .document-type-label {
+        color: #929bb2;
+        font-size: 11px;
+    }
+
+    .docuware-card-header > .document-status {
+        flex: 0 0 auto;
+        max-width: 100%;
+        white-space: normal;
+        text-align: center;
+    }
+
+    .docuware-details {
+        grid-area: details;
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        align-content: start;
         gap: 14px;
+        min-width: 0;
+        margin: 0;
+        padding: 14px 0 0;
+        border-top: 1px solid rgba(255,255,255,.09);
+    }
+
+        .docuware-details > div {
+            display: flex;
+            flex-direction: column;
+            gap: 5px;
+            min-width: 0;
+        }
+
+        .docuware-details span {
+            color: #929bb2;
+            font-size: 11px;
+        }
+
+        .docuware-details strong {
+            color: #e2e5f0;
+            font-size: 12px;
+            font-weight: 600;
+            overflow-wrap: anywhere;
+        }
+
+    .docuware-card > .signing-progress {
+        grid-area: progress;
+        min-width: 0;
+        width: 100%;
+        padding-left: 26px;
+        border-left: 1px solid rgba(255,255,255,.09);
+    }
+
+    .progress-heading {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 15px;
+    }
+
+        .progress-heading strong {
+            font-size: 13px;
+        }
+
+    .document-progress-value {
+        color: #b8a3ff;
+        font-size: 11px;
+        text-align: right;
+    }
+
+    .progress-steps {
+        display: flex;
+        justify-content: space-between;
+        gap: 5px;
+        width: 100%;
+    }
+
+    .progress-step {
+        flex: 1 1 0;
+        min-width: 0;
+        text-align: center;
+    }
+
+        .progress-step > span {
+            display: block;
+            margin-top: 6px;
+            color: #929bb2;
+            font-size: 10px;
+            overflow-wrap: anywhere;
+        }
+
+        .progress-step.completed > span,
+        .progress-step.current > span {
+            color: #d6d0ff;
+        }
+
+    .step-circle {
+        width: 25px;
+        height: 25px;
+        margin: auto;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border: 1px solid rgba(255,255,255,.18);
+        border-radius: 50%;
+        background: rgba(255,255,255,.05);
+        color: #929bb2;
+        font-size: 11px;
+    }
+
+    .progress-step.completed .step-circle {
+        border-color: #28c995;
+        background: rgba(40,201,149,.15);
+        color: #28c995;
+    }
+
+    .progress-step.current .step-circle {
+        border-color: #9b7bff;
+        background: rgba(155,123,255,.2);
+        color: #c5b4ff;
+    }
+
+    .progress-bar-container {
+        width: 100%;
+        margin-top: 17px;
+    }
+
+    .progress-description {
+        margin-top: 10px;
+        color: #9da5ba;
+        font-size: 11px;
+        line-height: 1.5;
+        overflow-wrap: anywhere;
+    }
+
+    .signer-progress-list {
+        display: grid;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 10px;
         margin-top: 12px;
+        max-height: 250px;
+        overflow-y: auto;
+        padding-right: 4px;
     }
 
     .signer-progress-card {
-        padding: 12px 14px;
+        padding: 11px 12px;
         border: 1px solid rgba(255,255,255,.10);
-        border-radius: 12px;
+        border-radius: 11px;
         background: rgba(255,255,255,.025);
+        min-width: 0;
     }
+
+        .signer-progress-card .signer-header-row {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: flex-start;
+            gap: 8px;
+            min-width: 0;
+        }
+
+        .signer-progress-card .signer-details {
+            flex: 1 1 130px;
+            min-width: 0;
+            overflow-wrap: anywhere;
+        }
+
+            .signer-progress-card .signer-details b,
+            .signer-progress-card .signer-details small {
+                overflow-wrap: anywhere;
+                word-break: break-word;
+            }
+
+        .signer-progress-card .signer-status-badge {
+            flex: 0 1 auto;
+            max-width: 100%;
+            margin-left: auto;
+            white-space: normal !important;
+            text-align: right;
+            overflow-wrap: anywhere;
+            line-height: 1.3;
+        }
 
     .signer-progress-track {
         width: 100%;
@@ -83,76 +507,508 @@
         color: #a3a8bd;
         font-size: 11px;
     }
+
+    .docuware-card > .mt-3.pt-3.border-top {
+        grid-column: 1 / -1;
+        min-width: 0;
+        margin-top: 0 !important;
+        padding-top: 15px !important;
+        border-top: 1px solid rgba(255,255,255,.09) !important;
+    }
+
+    .docuware-card .confirm-send-form button {
+        max-width: 100%;
+    }
+
+    .docuware-card .tracking-manage-link {
+        width: fit-content;
+    }
+
+    /* =====================================================
+           DOCUMENT TRACKING TABLE
+           ===================================================== */
+
+    .document-tracking-section {
+        margin-top: 36px;
+    }
+
+    .document-tracking-header-actions {
+        display: flex;
+        align-items: center;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+        gap: 12px;
+    }
+
+    .document-tracking-live-indicator {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        color: #a3a8bd;
+        font-size: 11px;
+        white-space: nowrap;
+    }
+
+    .document-tracking-live-dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #28c995;
+        box-shadow: 0 0 7px rgba(40,201,149,.45);
+    }
+
+    .document-tracking-table-wrapper {
+        width: 100%;
+        overflow-x: auto;
+        border: 1px solid rgba(255,255,255,.10);
+        border-radius: 14px;
+        background: rgba(255,255,255,.025);
+    }
+
+    .document-tracking-table {
+        width: 100%;
+        min-width: 950px;
+        margin: 0;
+        border-collapse: collapse;
+        color: inherit;
+    }
+
+        .document-tracking-table thead th {
+            padding: 15px 16px;
+            border-bottom: 1px solid rgba(255,255,255,.12);
+            background: rgba(255,255,255,.045);
+            color: #aeb5ca;
+            font-size: 11px;
+            font-weight: 700;
+            letter-spacing: .06em;
+            text-align: left;
+            text-transform: uppercase;
+            white-space: nowrap;
+        }
+
+        .document-tracking-table tbody td {
+            padding: 15px 16px;
+            border-bottom: 1px solid rgba(255,255,255,.075);
+            vertical-align: middle;
+            font-size: 13px;
+        }
+
+        .document-tracking-table tbody tr:last-child td {
+            border-bottom: 0;
+        }
+
+        .document-tracking-table tbody tr:hover {
+            background: rgba(255,255,255,.035);
+        }
+
+    .tracking-document-name {
+        min-width: 190px;
+        max-width: 280px;
+        font-weight: 650;
+        overflow-wrap: anywhere;
+    }
+
+    .tracking-document-link {
+        display: inline-block;
+        color: inherit;
+        text-decoration: none;
+        cursor: pointer;
+        transition: color .2s ease;
+    }
+
+        .tracking-document-link:hover {
+            color: #b8a3ff;
+            text-decoration: underline;
+        }
+
+        .tracking-document-link:focus-visible {
+            outline: 2px solid #9b7bff;
+            outline-offset: 3px;
+            border-radius: 3px;
+        }
+
+        .tracking-document-link .preview-icon {
+            margin-left: 5px;
+            font-size: 11px;
+            opacity: .75;
+        }
+
+    .tracking-manage-link {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        padding: 8px 11px;
+        border: 1px solid rgba(155,123,255,.35);
+        border-radius: 8px;
+        background: rgba(155,123,255,.09);
+        color: #c5b4ff;
+        font-size: 12px;
+        font-weight: 650;
+        line-height: 1.2;
+        text-decoration: none;
+        white-space: nowrap;
+        transition: all .2s ease;
+    }
+
+        .tracking-manage-link:hover {
+            border-color: #9b7bff;
+            background: rgba(155,123,255,.18);
+            color: #ffffff;
+            text-decoration: none;
+            transform: translateY(-1px);
+        }
+
+        .tracking-manage-link i {
+            font-size: 14px;
+        }
+
+        .tracking-manage-link .manage-arrow {
+            margin-left: 2px;
+            font-size: 11px;
+            opacity: .7;
+        }
+
+        .tracking-manage-link:focus-visible {
+            outline: 2px solid #9b7bff;
+            outline-offset: 3px;
+        }
+
+    .tracking-document-id {
+        display: block;
+        margin-top: 4px;
+        color: #929bb2;
+        font-size: 11px;
+        font-weight: 400;
+    }
+
+    .tracking-category {
+        display: inline-flex;
+        align-items: center;
+        padding: 5px 9px;
+        border-radius: 999px;
+        font-size: 11px;
+        font-weight: 650;
+        white-space: nowrap;
+    }
+
+    .tracking-signers {
+        min-width: 160px;
+        max-width: 230px;
+    }
+
+    .tracking-signer {
+        display: block;
+        margin-bottom: 5px;
+        overflow-wrap: anywhere;
+    }
+
+        .tracking-signer:last-child {
+            margin-bottom: 0;
+        }
+
+    .tracking-signer-name {
+        display: block;
+        font-weight: 600;
+    }
+
+    .tracking-signer-status {
+        display: block;
+        margin-top: 2px;
+        color: #9da5ba;
+        font-size: 11px;
+    }
+
+    .tracking-no-signers {
+        color: #929bb2;
+        font-size: 12px;
+    }
+
+    .tracking-progress {
+        min-width: 125px;
+    }
+
+    .tracking-progress-label {
+        display: flex;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 7px;
+        font-size: 11px;
+    }
+
+        .tracking-progress-label span {
+            color: #a3a8bd;
+        }
+
+    .tracking-progress-track {
+        width: 100%;
+        height: 6px;
+        overflow: hidden;
+        border-radius: 999px;
+        background: rgba(255,255,255,.12);
+    }
+
+    .tracking-progress-fill {
+        height: 100%;
+        border-radius: inherit;
+        background: #9b7bff;
+        transition: width .25s ease;
+    }
+
+        .tracking-progress-fill.is-complete {
+            background: #28c995;
+        }
+
+        .tracking-progress-fill.is-failed {
+            background: #ff6577;
+        }
+
+    .tracking-date {
+        min-width: 125px;
+        color: #b6bdd0;
+        font-size: 12px;
+        white-space: nowrap;
+    }
+
+    .tracking-empty {
+        padding: 28px 18px;
+        color: #a3a8bd;
+        text-align: center;
+    }
+
+        .tracking-empty > i {
+            display: block;
+            margin-bottom: 12px;
+            font-size: 30px;
+        }
+
+        .tracking-empty h3 {
+            margin-bottom: 8px;
+            font-size: 17px;
+            font-weight: 650;
+        }
+
+        .tracking-empty p {
+            margin-bottom: 15px;
+            font-size: 13px;
+        }
+
+    .tracking-refresh-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 7px;
+    }
+
+        .tracking-refresh-button:disabled {
+            opacity: .7;
+            cursor: wait;
+        }
+
+    #signingDocumentsSection[hidden] {
+        display: none !important;
+    }
+
+    /* =====================================================
+           RESPONSIVENESS
+           ===================================================== */
+
+    @@media (max-width: 1100px) {
+        .docuware-card {
+            grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr);
+            gap: 16px 20px;
+            padding: 18px;
+        }
+
+            .docuware-card > .signing-progress {
+                padding-left: 20px;
+            }
+
+        .docuware-details {
+            grid-template-columns: 1fr;
+            justify-content: start;
+        }
+
+        .signer-progress-list {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+        }
+    }
+
+    @@media (max-width: 850px) {
+        .docuware-card {
+            grid-template-columns: minmax(0, 1fr);
+            grid-template-areas:
+                "header"
+                "details"
+                "progress";
+            gap: 16px;
+        }
+
+        .docuware-card-header {
+            height: auto;
+        }
+
+        .docuware-details {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            padding: 13px 0;
+            border-top: 1px solid rgba(255,255,255,.09);
+            border-bottom: 1px solid rgba(255,255,255,.09);
+        }
+
+        .docuware-card > .signing-progress {
+            padding-left: 0;
+            border-left: 0;
+        }
+
+        .docuware-card > .mt-3.pt-3.border-top {
+            grid-column: 1 / -1;
+        }
+    }
+
+    @@media (max-width: 650px) {
+        .docuware-card {
+            grid-template-columns: minmax(0, 1fr);
+            grid-template-areas:
+                "header"
+                "details"
+                "progress";
+            gap: 16px;
+            padding: 16px;
+        }
+
+        .docuware-card-header {
+            flex-wrap: wrap;
+            height: auto;
+        }
+
+            .docuware-card-header > .document-status {
+                margin-left: auto;
+            }
+
+        .docuware-details {
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
+        }
+
+        .docuware-card > .signing-progress {
+            grid-column: auto;
+            padding-left: 0;
+            border-left: 0;
+        }
+
+        .progress-step > span {
+            font-size: 9px;
+        }
+
+        .signer-progress-list {
+            grid-template-columns: minmax(0, 1fr);
+            max-height: 280px;
+        }
+
+        .docuware-card > .mt-3.pt-3.border-top {
+            grid-column: 1 / -1;
+        }
+
+        .document-tracking-section {
+            margin-top: 26px;
+        }
+
+        .document-tracking-table-wrapper {
+            border-radius: 10px;
+        }
+
+        .document-tracking-table thead th,
+        .document-tracking-table tbody td {
+            padding: 12px;
+        }
+
+        .document-tracking-header-actions {
+            justify-content: flex-start;
+        }
+
+        .document-tracking-section .tracking-action {
+            min-width: 135px;
+        }
+    }
+
+    @@media (prefers-reduced-motion: reduce) {
+        .docuware-card,
+        .tracking-manage-link,
+        .tracking-progress-fill,
+        .signer-progress-fill,
+        .document-tracking-section .tracking-action-button {
+            transition: none !important;
+        }
+    }
 </style>
 
 <!-- =====================================================
      DASHBOARD FEEDBACK MESSAGES
-===================================================== -->
+     ===================================================== -->
 @if (TempData["DashboardClearSuccess"] != null)
 {
     <div class="alert alert-success alert-dismissible fade show" role="alert">
-        <i class="bi bi-check-circle"></i>
+        <i class="bi bi-check-circle" aria-hidden="true"></i>
         @TempData["DashboardClearSuccess"]
-
-        <button type="button"
-                class="btn-close"
-                data-bs-dismiss="alert"
-                aria-label="Close">
-        </button>
+        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
     </div>
 }
 
 @if (TempData["DashboardClearError"] != null)
 {
     <div class="alert alert-danger alert-dismissible fade show" role="alert">
-        <i class="bi bi-exclamation-triangle"></i>
+        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
         @TempData["DashboardClearError"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+    </div>
+}
 
-        <button type="button"
-                class="btn-close"
-                data-bs-dismiss="alert"
-                aria-label="Close">
-        </button>
+@if (TempData["TrackingDeleteSuccess"] != null)
+{
+    <div class="alert alert-success alert-dismissible fade show" role="alert">
+        <i class="bi bi-check-circle" aria-hidden="true"></i>
+        @TempData["TrackingDeleteSuccess"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
+    </div>
+}
+
+@if (TempData["TrackingDeleteError"] != null)
+{
+    <div class="alert alert-danger alert-dismissible fade show" role="alert">
+        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+        @TempData["TrackingDeleteError"]
+        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
     </div>
 }
 
 @if (TempData["ConfirmSendSuccess"] != null)
 {
     <div class="alert alert-success alert-dismissible fade show" role="alert">
-        <i class="bi bi-check-circle"></i>
+        <i class="bi bi-check-circle" aria-hidden="true"></i>
         @TempData["ConfirmSendSuccess"]
-
-        <button type="button"
-                class="btn-close"
-                data-bs-dismiss="alert"
-                aria-label="Close">
-        </button>
+        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
     </div>
 }
 
 @if (TempData["ConfirmSendError"] != null)
 {
     <div class="alert alert-danger alert-dismissible fade show" role="alert">
-        <i class="bi bi-exclamation-triangle"></i>
+        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
         @TempData["ConfirmSendError"]
-
-        <button type="button"
-                class="btn-close"
-                data-bs-dismiss="alert"
-                aria-label="Close">
-        </button>
+        <button type="button" class="btn-close" data-bs-dismiss="alert" aria-label="Close"></button>
     </div>
 }
 
 <!-- =====================================================
      SEARCH AND FILTER TOOLBAR
-===================================================== -->
+     ===================================================== -->
 
-<section class="toolbar" aria-label="Document search and filters">
+<section class="toolbar"
+         aria-label="Document search and filters"
+         data-initial-filter="@initialFilter">
 
     <div class="search-box">
         <i class="bi bi-search" aria-hidden="true"></i>
-
         <input id="documentSearch"
                type="search"
                placeholder="Search your documents..."
@@ -161,65 +1017,20 @@
     </div>
 
     <div class="filter-row">
-
         <span>Filter by status</span>
 
-        <button type="button"
-                class="status-filter active"
-                data-filter="all"
-                aria-pressed="true">
-            All
-        </button>
-
-        <button type="button"
-                class="status-filter"
-                data-filter="Uploaded"
-                aria-pressed="false">
-            Uploaded
-        </button>
-
-        <button type="button"
-                class="status-filter"
-                data-filter="Authoring"
-                aria-pressed="false">
-            Authoring
-        </button>
-
-        <button type="button"
-                class="status-filter"
-                data-filter="Awaiting Signature"
-                aria-pressed="false">
-            Awaiting Signature
-        </button>
-
-        <button type="button"
-                class="status-filter"
-                data-filter="In Progress"
-                aria-pressed="false">
-            In Progress
-        </button>
-
-        <button type="button"
-                class="status-filter"
-                data-filter="Signed"
-                aria-pressed="false">
-            Signed
-        </button>
-
-        <button type="button"
-                class="status-filter"
-                data-filter="Failed"
-                aria-pressed="false">
-            Failed
-        </button>
-
+        <button type="button" class="status-filter" data-filter="all" aria-pressed="false">All</button>
+        <button type="button" class="status-filter" data-filter="Uploaded" aria-pressed="false">Uploaded</button>
+        <button type="button" class="status-filter" data-filter="Awaiting Signature" aria-pressed="false">Awaiting Signature</button>
+        <button type="button" class="status-filter" data-filter="Signed" aria-pressed="false">Signed</button>
+        <button type="button" class="status-filter" data-filter="Completed" aria-pressed="false">Completed</button>
+        <button type="button" class="status-filter" data-filter="Failed" aria-pressed="false">Failed</button>
     </div>
-
 </section>
 
 <!-- =====================================================
      DASHBOARD STATISTICS
-===================================================== -->
+     ===================================================== -->
 
 <section class="stats-grid" aria-label="Dashboard statistics">
 
@@ -227,12 +1038,9 @@
         <div class="stat-icon">
             <i class="bi bi-file-earmark" aria-hidden="true"></i>
         </div>
-
         <div>
             <span>Total documents uploaded</span>
-            <strong data-count="@Model.TotalUploaded">
-                @Model.TotalUploaded
-            </strong>
+            <strong data-count="@Model.TotalUploaded">@Model.TotalUploaded</strong>
         </div>
     </article>
 
@@ -240,12 +1048,9 @@
         <div class="stat-icon">
             <i class="bi bi-hourglass-split" aria-hidden="true"></i>
         </div>
-
         <div>
             <span>Awaiting signatures</span>
-            <strong data-count="@Model.AwaitingSignatures">
-                @Model.AwaitingSignatures
-            </strong>
+            <strong data-count="@Model.AwaitingSignatures">@Model.AwaitingSignatures</strong>
         </div>
     </article>
 
@@ -253,12 +1058,9 @@
         <div class="stat-icon">
             <i class="bi bi-pen" aria-hidden="true"></i>
         </div>
-
         <div>
             <span>Currently being signed</span>
-            <strong data-count="@Model.InProgress">
-                @Model.InProgress
-            </strong>
+            <strong data-count="@Model.InProgress">@Model.InProgress</strong>
         </div>
     </article>
 
@@ -266,12 +1068,9 @@
         <div class="stat-icon">
             <i class="bi bi-check2-circle" aria-hidden="true"></i>
         </div>
-
         <div>
             <span>Completed and saved</span>
-            <strong data-count="@Model.Completed">
-                @Model.Completed
-            </strong>
+            <strong data-count="@Model.Completed">@Model.Completed</strong>
         </div>
     </article>
 
@@ -279,825 +1078,1172 @@
         <div class="stat-icon">
             <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
         </div>
-
         <div>
             <span>Failed / Rejected</span>
-            <strong data-count="@Model.Failed">
-                @Model.Failed
-            </strong>
+            <strong data-count="@Model.Failed">@Model.Failed</strong>
         </div>
     </article>
-
 </section>
 
 <!-- =====================================================
-     DOCUMENTS BEING SIGNED
-===================================================== -->
-
-<div class="section-heading">
-
-    <div>
-        <h2>Documents being signed</h2>
-
-        <p>
-            Track each recipient's signing status and see how many signatures
-            have been completed for every active agreement.
-        </p>
-    </div>
-
-    <div class="d-flex gap-2 align-items-center">
-
-        <form method="post"
-              asp-page-handler="ClearDashboard"
-              onsubmit="return confirm('Are you sure you want to clear all document cards from your Dashboard? This will not delete documents from DocuWare or your database.');">
-
-            <button type="submit"
-                    class="btn btn-outline-danger btn-sm">
-                <i class="bi bi-trash" aria-hidden="true"></i>
-                Clear Dashboard
-            </button>
-
-        </form>
-
-        <a class="btn btn-outline-primary btn-sm"
-           asp-page="/Index">
-            <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
-            Refresh
-        </a>
-
-    </div>
-
-</div>
-
-@if (!string.IsNullOrWhiteSpace(Model.DocuWareError))
-{
-    <div class="alert alert-warning" role="alert">
-        <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
-        @Model.DocuWareError
-    </div>
-}
-
-<!-- =====================================================
-     DOCUMENT CARDS
-===================================================== -->
-@if (items.Any())
-{
-    <div class="docuware-card-grid">
-
-        @foreach (var (entry, cardIndex) in items.Select((e, n) => (e, n)))
-        {
-            var dashboardItem = entry.Item;
-            var document = dashboardItem.Document;
-
-            var displayCategory = entry.Cat.Name;
-            var displayCategoryClass = entry.Cat.Css;
-
-            var status = dashboardItem.Status ?? "Uploaded";
-            var statusColor = DocumentCategorizer.StatusColor(status);
-
-            var progress = Math.Clamp(dashboardItem.Progress, 0, 100);
-            var signerCount = dashboardItem.Recipients.Count;
-            var signedSignerCount = dashboardItem.Recipients.Count(recipient => recipient.IsSigned);
-            var signerStatusesAvailable = signerCount > 0 &&
-                dashboardItem.Recipients.All(recipient =>
-                    !string.Equals(
-                        recipient.Status,
-                        "UNKNOWN",
-                        StringComparison.OrdinalIgnoreCase));
-            var signerOverallProgress = signerStatusesAvailable
-                ? (int)Math.Round(
-                    signedSignerCount * 100d / signerCount,
-                    MidpointRounding.AwayFromZero)
-                : 0;
-            var displayedProgress = signerCount > 0
-                ? signerOverallProgress
-                : progress;
-
-            var isFailed = string.Equals(
-                status,
-                "Failed",
-                StringComparison.OrdinalIgnoreCase);
-
-            var isUploaded = string.Equals(
-                status,
-                "Uploaded",
-                StringComparison.OrdinalIgnoreCase);
-
-            var isAuthoring = string.Equals(
-                status,
-                "Authoring",
-                StringComparison.OrdinalIgnoreCase);
-
-            var isAwaitingSignature = string.Equals(
-                status,
-                "Awaiting Signature",
-                StringComparison.OrdinalIgnoreCase);
-
-            var isInProgress = string.Equals(
-                status,
-                "In Progress",
-                StringComparison.OrdinalIgnoreCase);
-
-            var isSigned = string.Equals(
-                status,
-                "Signed",
-                StringComparison.OrdinalIgnoreCase);
-
-            // Only an existing AUTHORING agreement can be confirmed.
-            // The agreement ID must be available.
-            var canConfirmAndSend =
-                isAuthoring &&
-                dashboardItem.HasWorkflow &&
-                !string.IsNullOrWhiteSpace(dashboardItem.AgreementId);
-
-            // -------------------------------------------------
-            // PROGRESS STAGE STATES
-            // -------------------------------------------------
-
-            var uploadedDone =
-                !isUploaded &&
-                !isFailed;
-
-            var uploadedCurrent = isUploaded;
-
-            var authoringDone =
-                isAwaitingSignature ||
-                isInProgress ||
-                isSigned;
-
-            var authoringCurrent = isAuthoring;
-
-            var sentDone =
-                isInProgress ||
-                isSigned;
-
-            var sentCurrent = isAwaitingSignature;
-
-            var signingDone = isSigned;
-
-            var signingCurrent = isInProgress;
-
-            var signedCurrent = isSigned;
-
-            var recipientSearch = string.Join(
-                " ",
-                dashboardItem.Recipients.Select(recipient =>
-                    $"{recipient.Name} {recipient.Email} {recipient.StatusLabel}"));
-
-            var statusSearch =
-                $"{document.Name} {document.Id} {document.DocumentType} {displayCategory} {status} {recipientSearch}"
-                .ToLowerInvariant();
-
-            <article class="docuware-card st-@statusColor"
-                     style="--i:@cardIndex"
-                     data-status="@status"
-                     data-category="@displayCategory"
-                     data-search="@statusSearch">
-
-                <!-- DOCUMENT HEADER -->
-
-                <div class="docuware-card-header">
-
-                    <div class="docuware-file-icon">
-                        <i class="bi bi-file-earmark-pdf" aria-hidden="true"></i>
-                    </div>
-
-                    <div class="docuware-file-info">
-
-                        <h3>@document.Name</h3>
-
-                        <span>
-                            DocuWare ID: @document.Id
-                        </span>
-
-                        <div>
-                            <span class="document-category-badge category-@displayCategoryClass">
-                                @displayCategory
-                            </span>
-                        </div>
-
-                        @if (!string.IsNullOrWhiteSpace(document.DocumentType))
-                        {
-                            <span class="document-type-label">
-                                Document type: @document.DocumentType
-                            </span>
-                        }
-                        else
-                        {
-                            <span class="document-type-label">
-                                Document type not assigned
-                            </span>
-                        }
-
-                    </div>
-
-                    <span class="document-status st-@statusColor @dashboardItem.StatusClass">
-                        <i class="sdot" aria-hidden="true"></i>
-                        @status
-                    </span>
-
-                </div>
-
-                <hr />
-
-                <!-- DOCUMENT DETAILS -->
-
-                <div class="docuware-details">
-
-                    <div>
-                        <span>Date uploaded</span>
-
-                        <strong>
-                            @(document.CreatedAt?.ToLocalTime().ToString("dd MMM yyyy, HH:mm") ?? "Not available")
-                        </strong>
-                    </div>
-
-                    <div>
-                        <span>Last modified</span>
-
-                        <strong>
-                            @(document.LastModified?.ToLocalTime().ToString("dd MMM yyyy, HH:mm") ?? "Not available")
-                        </strong>
-                    </div>
-
-                </div>
-
-                <hr />
-
-                <!-- SIGNING PROGRESS -->
-
-                <div class="signing-progress">
-
-                    <div class="progress-heading">
-
-                        <strong>Signing progress</strong>
-
-                        <span class="document-progress-value">
-                            @if (signerCount > 0 && signerStatusesAvailable)
-                            {
-                                <text>@signedSignerCount of @signerCount signers signed · @signerOverallProgress% complete</text>
-                            }
-                            else if (signerCount > 0)
-                            {
-                                <text>@signerCount @(signerCount == 1 ? "signer" : "signers") · status unavailable</text>
-                            }
-                            else
-                            {
-                                <text>@progress% complete</text>
-                            }
-                        </span>
-
-                    </div>
-
-                    <!-- FIVE-STAGE PROGRESS TRACKER -->
-
-                    <div class="progress-steps">
-
-                        <!-- STEP 1: UPLOADED -->
-
-                        <div class="progress-step @(uploadedDone ? "completed" : "") @(uploadedCurrent ? "current" : "")">
-
-                            <div class="step-circle">
-                                @if (uploadedDone)
-                                {
-                                    <i class="bi bi-check-lg" aria-hidden="true"></i>
-                                }
-                                else
-                                {
-                                    <span>1</span>
-                                }
-                            </div>
-
-                            <span>Uploaded</span>
-
-                        </div>
-
-                        <!-- STEP 2: AUTHORING -->
-
-                        <div class="progress-step @(authoringDone ? "completed" : "") @(authoringCurrent ? "current" : "")">
-
-                            <div class="step-circle">
-                                @if (authoringDone)
-                                {
-                                    <i class="bi bi-check-lg" aria-hidden="true"></i>
-                                }
-                                else
-                                {
-                                    <span>2</span>
-                                }
-                            </div>
-
-                            <span>Authoring</span>
-
-                        </div>
-
-                        <!-- STEP 3: SENT -->
-
-                        <div class="progress-step @(sentDone ? "completed" : "") @(sentCurrent ? "current" : "")">
-
-                            <div class="step-circle">
-                                @if (sentDone)
-                                {
-                                    <i class="bi bi-check-lg" aria-hidden="true"></i>
-                                }
-                                else
-                                {
-                                    <span>3</span>
-                                }
-                            </div>
-
-                            <span>Sent</span>
-
-                        </div>
-
-                        <!-- STEP 4: SIGNING -->
-
-                        <div class="progress-step @(signingDone ? "completed" : "") @(signingCurrent ? "current" : "")">
-
-                            <div class="step-circle">
-                                @if (signingDone)
-                                {
-                                    <i class="bi bi-check-lg" aria-hidden="true"></i>
-                                }
-                                else
-                                {
-                                    <span>4</span>
-                                }
-                            </div>
-
-                            <span>Signing</span>
-
-                        </div>
-
-                        <!-- STEP 5: SIGNED -->
-
-                        <div class="progress-step @(signedCurrent ? "completed current" : "")">
-
-                            <div class="step-circle">
-                                @if (signedCurrent)
-                                {
-                                    <i class="bi bi-check-lg" aria-hidden="true"></i>
-                                }
-                                else
-                                {
-                                    <span>5</span>
-                                }
-                            </div>
-
-                            <span>Signed</span>
-
-                        </div>
-
-                    </div>
-
-                    <!-- PROGRESS BAR -->
-
-                    <div class="progress-bar-container"
-                         role="progressbar"
-                         aria-label="Signing progress"
-                         aria-valuenow="@displayedProgress"
-                         aria-valuemin="0"
-                         aria-valuemax="100">
-
-                        <div class="progress-bar-fill"
-                             style="width: @displayedProgress%;">
-                        </div>
-
-                    </div>
-
-                    <p class="progress-description">
-                        @dashboardItem.Description
-                    </p>
-
-                    @if (dashboardItem.Recipients.Any())
-                    {
-                        <div class="mt-3 pt-3 border-top">
-                            <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
-                                <strong>
-                                    Signer progress
-                                </strong>
-
-                                @if (signerStatusesAvailable)
-                                {
-                                    <span class="small text-secondary">
-                                        @signedSignerCount of @signerCount signed
-                                    </span>
-                                }
-                                else
-                                {
-                                    <span class="small text-secondary">
-                                        @signerCount @(signerCount == 1 ? "signer" : "signers") · live statuses unavailable
-                                    </span>
-                                }
-                            </div>
-
-                            <div class="signer-progress-list">
-                                @foreach (var recipient in dashboardItem.Recipients)
-                                {
-                                    var normalizedRecipientStatus =
-                                        (recipient.Status ?? "UNKNOWN").Trim().ToUpperInvariant();
-
-                                    // Adobe provides discrete participant states, not a
-                                    // reliable percentage of fields completed by a signer.
-                                    // Therefore each signer bar represents completion:
-                                    // signed = 100%; still waiting = 0%.
-                                    var recipientProgress = recipient.IsSigned ? 100 : 0;
-
-                                    var recipientHasFailed =
-                                        normalizedRecipientStatus == "CANCELLED" ||
-                                        normalizedRecipientStatus == "CANCELED" ||
-                                        normalizedRecipientStatus == "EXPIRED" ||
-                                        normalizedRecipientStatus == "ABORTED" ||
-                                        normalizedRecipientStatus == "REJECTED" ||
-                                        normalizedRecipientStatus == "DECLINED";
-
-                                    var recipientBadgeClass = recipient.IsSigned
-                                        ? "bg-success"
-                                        : recipientHasFailed
-                                            ? "bg-danger"
-                                            : normalizedRecipientStatus == "WAITING_FOR_MY_SIGNATURE"
-                                                ? "bg-warning text-dark"
-                                                : "bg-secondary";
-
-                                    var recipientFillClass = recipient.IsSigned
-                                        ? "is-signed"
-                                        : recipientHasFailed
-                                            ? "is-failed"
-                                            : "is-pending";
-
-                                    <div class="signer-progress-card">
-                                        <div class="d-flex justify-content-between align-items-center gap-2">
-                                            <div class="signer-details min-width-0">
-                                                <b>@recipient.Name</b>
-                                                <small class="d-block text-secondary">
-                                                    @recipient.Email
-                                                </small>
-                                            </div>
-
-                                            <span class="badge @recipientBadgeClass text-nowrap">
-                                                @recipient.StatusLabel
-                                            </span>
-                                        </div>
-
-                                        <div class="signer-progress-track"
-                                             role="progressbar"
-                                             aria-label="Signing progress for @recipient.Name"
-                                             aria-valuenow="@recipientProgress"
-                                             aria-valuemin="0"
-                                             aria-valuemax="100">
-                                            <div class="signer-progress-fill @recipientFillClass"
-                                                 style="width: @(recipientProgress)%;">
-                                            </div>
-                                        </div>
-
-                                        <div class="signer-progress-caption">
-                                            <span>@recipient.StatusLabel</span>
-                                            <strong>@(signerStatusesAvailable ? $"{recipientProgress}%" : "—")</strong>
-                                        </div>
-                                    </div>
-                                }
-                            </div>
-                        </div>
-                    }
-
-                    @if (isFailed)
-                    {
-                        <div class="alert alert-danger mt-2 mb-0">
-                            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
-                            This workflow requires attention. Check the workflow error details before trying again.
-                        </div>
-                    }
-
-                    @if (isSigned)
-                    {
-                        <div class="alert alert-info mt-2 mb-0">
-                            <i class="bi bi-info-circle" aria-hidden="true"></i>
-                            All signatures have been completed. The signed document is awaiting successful DocuWare archival.
-                        </div>
-                    }
-
-                </div>
-
-                <!-- =================================================
-                     CONFIRM AND SEND BUTTON
-                ================================================== -->
-                @if (canConfirmAndSend)
-                {
-                    <div class="mt-3 pt-3 border-top">
-
-                        <div class="alert alert-info mb-3">
-                            <i class="bi bi-info-circle" aria-hidden="true"></i>
-
-                            <strong>Adobe has not confirmed the automatic send.</strong>
-
-                            The agreement already exists. Retry sending
-                            this same agreement to the assigned recipients;
-                            do not create another signing request.
-                        </div>
-
-                        <form method="post"
-                              asp-page-handler="ConfirmAndSend"
-                              class="confirm-send-form"
-                              onsubmit="return confirm('Are you sure you want to confirm and send this existing agreement to all assigned recipients for signature?');">
-
-                            <input type="hidden"
-                                   name="agreementId"
-                                   value="@dashboardItem.AgreementId" />
-
-                            <button type="submit"
-                                    class="btn btn-primary w-100">
-
-                                <i class="bi bi-send-fill" aria-hidden="true"></i>
-
-                                Retry Sending to Signers
-
-                            </button>
-
-                        </form>
-
-                    </div>
-                }
-
-            </article>
-        }
-
-    </div>
-}
-else
-{
-    <div class="empty-state">
-
-        <i class="bi bi-pen" aria-hidden="true"></i>
-
-        <h3>No documents are being signed right now</h3>
-
-        <p>
-            Documents waiting for recipients to sign will appear here.
-            Agreements with a failed automatic send remain here so you
-            can retry the existing agreement without creating a duplicate.
-        </p>
-
-    </div>
-}
-
-<!-- =====================================================
-     RECENT ADOBE SIGN ACTIVITY
-===================================================== -->
-
-<section id="recentActivitySection">
+     SIGNING DOCUMENTS SECTION
+     ===================================================== -->
+
+<section id="signingDocumentsSection"
+         hidden="@(isInitialTableView ? "hidden" : null)">
 
     <div class="section-heading">
-
         <div>
-            <h2>Recent document activity</h2>
-
+            <h2>Documents being signed</h2>
             <p>
-                Track the latest signing activity across your documents.
+                Track each recipient's signing status and see how many signatures
+                have been completed for every active agreement.
             </p>
         </div>
 
-        <a class="btn btn-outline-primary btn-sm"
-           asp-page="/Pending/Index">
-            View pending
-            <i class="bi bi-arrow-right" aria-hidden="true"></i>
-        </a>
+        <div class="d-flex gap-2 align-items-center">
+            <form method="post"
+                  asp-page-handler="ClearDashboard"
+                  onsubmit="return confirm('Are you sure you want to clear all document cards from your Dashboard? This will not delete documents from DocuWare or your database.');">
+                <button type="submit" class="btn btn-outline-danger btn-sm">
+                    <i class="bi bi-trash" aria-hidden="true"></i>
+                    Clear Dashboard
+                </button>
+            </form>
 
+            <a class="btn btn-outline-primary btn-sm" asp-page="/Index">
+                <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+                Refresh
+            </a>
+        </div>
     </div>
 
-    @if (Model.RecentActivity.Any())
+    @if (!string.IsNullOrWhiteSpace(Model.DocuWareError))
     {
-        <section id="activityList" class="activity-list">
+        <div class="alert alert-warning" role="alert">
+            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+            @Model.DocuWareError
+        </div>
+    }
 
-            @foreach (var item in Model.RecentActivity)
+    @if (items.Any())
+    {
+        <div class="docuware-card-grid">
+            @foreach (var (entry, cardIndex) in items.Select((e, n) => (e, n)))
             {
-                <article class="document-card"
-                         data-status="@item.Status"
-                         data-category="activity"
-                         data-search="@item.SearchText">
+                var dashboardItem = entry.Item;
+                var document = dashboardItem.Document;
 
-                    <div class="document-accent"></div>
+                var uploadedAt = dashboardItem.UploadedAtUtc;
+                var lastModifiedAt = dashboardItem.LastModifiedAtUtc;
 
-                    <!-- ACTIVITY HEADER -->
+                var displayCategory = entry.Cat.Name;
+                var displayCategoryClass = entry.Cat.Css;
 
-                    <div class="document-head">
+                var status = dashboardItem.Status ?? "Uploaded";
+                var statusColor = DocumentCategorizer.StatusColor(status);
+
+                var progress = Math.Clamp(dashboardItem.Progress, 0, 100);
+
+                var signerCount = dashboardItem.Recipients.Count;
+                var signedSignerCount = dashboardItem.Recipients.Count(
+                    recipient => recipient.IsSigned);
+
+                var signerStatusesAvailable =
+                    signerCount > 0 &&
+                    dashboardItem.Recipients.All(recipient =>
+                        !string.Equals(
+                            recipient.Status,
+                            "UNKNOWN",
+                            StringComparison.OrdinalIgnoreCase));
+
+                var signerOverallProgress = signerStatusesAvailable
+                    ? (int)Math.Round(
+                        signedSignerCount * 100d / signerCount,
+                        MidpointRounding.AwayFromZero)
+                    : 0;
+
+                var isFailed = string.Equals(status, "Failed", StringComparison.OrdinalIgnoreCase);
+                var isUploaded = string.Equals(status, "Uploaded", StringComparison.OrdinalIgnoreCase);
+                var isAuthoring = string.Equals(status, "Authoring", StringComparison.OrdinalIgnoreCase);
+                var isAwaitingSignature = string.Equals(status, "Awaiting Signature", StringComparison.OrdinalIgnoreCase);
+                var isInProgress = string.Equals(status, "In Progress", StringComparison.OrdinalIgnoreCase);
+                var isSigned = string.Equals(status, "Signed", StringComparison.OrdinalIgnoreCase);
+                var isCompleted = string.Equals(status, "Completed", StringComparison.OrdinalIgnoreCase);
+
+                var isSignedOrCompleted = isSigned || isCompleted;
+
+                var displayedProgress = isSignedOrCompleted
+                    ? 100
+                    : signerCount > 0 && signerStatusesAvailable
+                        ? signerOverallProgress
+                        : progress;
+
+                var canConfirmAndSend =
+                    isAuthoring &&
+                    dashboardItem.HasWorkflow &&
+                    !string.IsNullOrWhiteSpace(dashboardItem.AgreementId);
+
+                var canOpenPendingPage = dashboardItem.CanManageSignatures;
+
+                var canPreviewSignedPdf =
+                    dashboardItem.CanPreviewSignedPdf &&
+                    dashboardItem.WorkflowId.HasValue;
+
+                var previewPdfUrl = canPreviewSignedPdf
+                    ? Url.Page(
+                        "/FileCabinet/Index",
+                        "Preview",
+                        new { id = dashboardItem.WorkflowId })
+                    : null;
+
+                var pendingPageUrl = canOpenPendingPage
+                    ? Url.Page(
+                        "/Pending/Index",
+                        values: new { agreementId = dashboardItem.AgreementId })
+                    : null;
+
+                var uploadedDone = !isUploaded && !isFailed;
+                var uploadedCurrent = isUploaded;
+
+                var authoringDone =
+                    isAwaitingSignature || isInProgress || isSigned || isCompleted;
+                var authoringCurrent = isAuthoring;
+
+                var sentDone = isInProgress || isSigned || isCompleted;
+                var sentCurrent = isAwaitingSignature;
+
+                var signingDone = isSigned || isCompleted;
+                var signingCurrent = isInProgress;
+
+                var signedCurrent = isSigned || isCompleted;
+
+                var recipientSearch = string.Join(
+                    " ",
+                    dashboardItem.Recipients.Select(recipient =>
+                        $"{recipient.Name} {recipient.Email} {recipient.StatusLabel}"));
+
+                var statusSearch =
+                    $"{document.Name} {document.Id} {document.DocumentType} {displayCategory} {status} {recipientSearch}"
+                        .ToLowerInvariant();
+
+                <article class="docuware-card st-@statusColor"
+                         style="--i:@cardIndex"
+                         data-status="@status"
+                         data-category="@displayCategory"
+                         data-search="@statusSearch">
+
+                    <div class="docuware-card-header">
+                        <div class="docuware-file-icon">
+                            <i class="bi bi-file-earmark-pdf" aria-hidden="true"></i>
+                        </div>
+
+                        <div class="docuware-file-info">
+                            <h3>
+                                @if (canPreviewSignedPdf && !string.IsNullOrWhiteSpace(previewPdfUrl))
+                                {
+                                    <a class="tracking-document-link"
+                                       href="@previewPdfUrl"
+                                       target="_blank"
+                                       rel="noopener noreferrer"
+                                       title="Preview signed PDF in a new tab">
+                                        @document.Name
+                                        <i class="bi bi-box-arrow-up-right preview-icon" aria-hidden="true"></i>
+                                    </a>
+                                }
+                                else if (canOpenPendingPage && !string.IsNullOrWhiteSpace(pendingPageUrl))
+                                {
+                                    <a class="tracking-document-link"
+                                       href="@pendingPageUrl"
+                                       title="Open pending signing details">
+                                        @document.Name
+                                    </a>
+                                }
+                                else
+                                {
+                                    @document.Name
+                                }
+                            </h3>
+
+                            <span>DocuWare ID: @document.Id</span>
+
+                            <div>
+                                <span class="document-category-badge category-@displayCategoryClass">
+                                    @displayCategory
+                                </span>
+                            </div>
+
+                            @if (!string.IsNullOrWhiteSpace(document.DocumentType))
+                            {
+                                <span class="document-type-label">
+                                    Document type: @document.DocumentType
+                                </span>
+                            }
+                            else
+                            {
+                                <span class="document-type-label">
+                                    Document type not assigned
+                                </span>
+                            }
+                        </div>
+
+                        <span class="document-status st-@statusColor @dashboardItem.StatusClass">
+                            <i class="sdot" aria-hidden="true"></i>
+                            @status
+                        </span>
+                    </div>
+
+                    <hr />
+
+                    <div class="docuware-details">
+                        <div>
+                            <span>
+                                @(document.CreatedAt.HasValue
+                                    ? "Date uploaded"
+                                    : "Date sent / workflow created")
+                            </span>
+                            <strong>
+                                @(uploadedAt.HasValue
+                                    ? uploadedAt.Value.ToLocalTime().ToString("dd MMM yyyy, HH:mm")
+                                    : "Not available")
+                            </strong>
+                        </div>
 
                         <div>
-                            <h3>@item.Name</h3>
+                            <span>
+                                @(document.LastModified.HasValue
+                                    ? "Last modified"
+                                    : dashboardItem.WorkflowUpdatedAtUtc.HasValue
+                                        ? "Workflow last updated"
+                                        : "Last modified")
+                            </span>
+                            <strong>
+                                @(lastModifiedAt.HasValue
+                                    ? lastModifiedAt.Value.ToLocalTime().ToString("dd MMM yyyy, HH:mm")
+                                    : "Not available")
+                            </strong>
+                        </div>
+                    </div>
 
-                            <div class="document-meta">
-                                @item.DateLabel
-                                @item.SentAt.ToLocalTime().ToString("dd MMM yyyy, HH:mm")
+                    <hr />
+
+                    <div class="signing-progress">
+                        <div class="progress-heading">
+                            <strong>Signing progress</strong>
+                            <span class="document-progress-value">
+                                @if (signerCount > 0 && signerStatusesAvailable)
+                                {
+                                    <text>
+                                        @signedSignerCount of @signerCount signers signed ·
+                                        @signerOverallProgress% complete
+                                    </text>
+                                }
+                                else if (isSignedOrCompleted)
+                                {
+                                    <text>All signatures completed · 100%</text>
+                                }
+                                else if (signerCount > 0)
+                                {
+                                    <text>
+                                        @signerCount
+                                        @(signerCount == 1 ? "signer" : "signers")
+                                        · status unavailable
+                                    </text>
+                                }
+                                else
+                                {
+                                    <text>@progress% complete</text>
+                                }
+                            </span>
+                        </div>
+
+                        <div class="progress-steps">
+                            <div class="progress-step @(uploadedDone ? "completed" : "") @(uploadedCurrent ? "current" : "")">
+                                <div class="step-circle">
+                                    @if (uploadedDone)
+                                    {
+                                        <i class="bi bi-check-lg" aria-hidden="true"></i>
+                                    }
+                                    else
+                                    {
+                                        <span>1</span>
+                                    }
+                                </div>
+                                <span>Uploaded</span>
+                            </div>
+
+                            <div class="progress-step @(authoringDone ? "completed" : "") @(authoringCurrent ? "current" : "")">
+                                <div class="step-circle">
+                                    @if (authoringDone)
+                                    {
+                                        <i class="bi bi-check-lg" aria-hidden="true"></i>
+                                    }
+                                    else
+                                    {
+                                        <span>2</span>
+                                    }
+                                </div>
+                                <span>Authoring</span>
+                            </div>
+
+                            <div class="progress-step @(sentDone ? "completed" : "") @(sentCurrent ? "current" : "")">
+                                <div class="step-circle">
+                                    @if (sentDone)
+                                    {
+                                        <i class="bi bi-check-lg" aria-hidden="true"></i>
+                                    }
+                                    else
+                                    {
+                                        <span>3</span>
+                                    }
+                                </div>
+                                <span>Sent</span>
+                            </div>
+
+                            <div class="progress-step @(signingDone ? "completed" : "") @(signingCurrent ? "current" : "")">
+                                <div class="step-circle">
+                                    @if (signingDone)
+                                    {
+                                        <i class="bi bi-check-lg" aria-hidden="true"></i>
+                                    }
+                                    else
+                                    {
+                                        <span>4</span>
+                                    }
+                                </div>
+                                <span>Signing</span>
+                            </div>
+
+                            <div class="progress-step @(signedCurrent ? "completed current" : "")">
+                                <div class="step-circle">
+                                    @if (signedCurrent)
+                                    {
+                                        <i class="bi bi-check-lg" aria-hidden="true"></i>
+                                    }
+                                    else
+                                    {
+                                        <span>5</span>
+                                    }
+                                </div>
+                                <span>Signed</span>
                             </div>
                         </div>
 
-                        <span class="status-pill @item.StatusClass">
-                            @item.Status
-                        </span>
+                        <div class="progress-bar-container"
+                             role="progressbar"
+                             aria-label="Signing progress"
+                             aria-valuenow="@displayedProgress"
+                             aria-valuemin="0"
+                             aria-valuemax="100">
+                            <div class="progress-bar-fill" style="width: @displayedProgress%;"></div>
+                        </div>
 
-                    </div>
+                        <p class="progress-description">
+                            @dashboardItem.Description
+                        </p>
 
-                    <!-- RECIPIENTS -->
-
-                    <div class="signer-list">
-
-                        @foreach (var recipient in item.Recipients)
+                        @if (dashboardItem.Recipients.Any())
                         {
-                            <div class="signer-row">
+                            <div class="mt-3 pt-3 border-top">
+                                <div class="d-flex justify-content-between align-items-center mb-2 flex-wrap gap-2">
+                                    <strong>Signer progress</strong>
 
-                                <span class="signer-avatar">
-                                    @(string.IsNullOrWhiteSpace(recipient.Name)
-                                        ? "?"
-                                        : recipient.Name.Substring(0, 1).ToUpperInvariant())
-                                </span>
-
-                                <div class="signer-details">
-                                    <b>@recipient.Name</b>
-                                    <small>@recipient.Email</small>
-                                    <small class="d-block text-secondary">
-                                        @recipient.StatusLabel
-                                    </small>
+                                    @if (signerStatusesAvailable)
+                                    {
+                                        <span class="small text-secondary">
+                                            @signedSignerCount of @signerCount signed
+                                        </span>
+                                    }
+                                    else
+                                    {
+                                        <span class="small text-secondary">
+                                            @signerCount
+                                            @(signerCount == 1 ? "signer" : "signers")
+                                            · live statuses unavailable
+                                        </span>
+                                    }
                                 </div>
 
-                                <span class="badge @(recipient.IsSigned ? "bg-success" : "bg-secondary")">
-                                    @recipient.StatusLabel
-                                </span>
+                                <div class="signer-progress-list">
+                                    @foreach (var recipient in dashboardItem.Recipients)
+                                    {
+                                        var normalizedRecipientStatus =
+                                            (recipient.Status ?? "UNKNOWN")
+                                                .Trim()
+                                                .ToUpperInvariant();
 
+                                        var recipientProgress = recipient.IsSigned ? 100 : 0;
+
+                                        var recipientHasFailed =
+                                            normalizedRecipientStatus == "CANCELLED" ||
+                                            normalizedRecipientStatus == "CANCELED" ||
+                                            normalizedRecipientStatus == "EXPIRED" ||
+                                            normalizedRecipientStatus == "ABORTED" ||
+                                            normalizedRecipientStatus == "REJECTED" ||
+                                            normalizedRecipientStatus == "DECLINED";
+
+                                        var recipientBadgeClass = recipient.IsSigned
+                                            ? "bg-success"
+                                            : recipientHasFailed
+                                                ? "bg-danger"
+                                                : normalizedRecipientStatus == "WAITING_FOR_MY_SIGNATURE"
+                                                    ? "bg-warning text-dark"
+                                                    : "bg-secondary";
+
+                                        var recipientFillClass = recipient.IsSigned
+                                            ? "is-signed"
+                                            : recipientHasFailed
+                                                ? "is-failed"
+                                                : "is-pending";
+
+                                        <div class="signer-progress-card">
+                                            <div class="signer-header-row">
+                                                <div class="signer-details">
+                                                    <b>@recipient.Name</b>
+                                                    <small class="d-block text-secondary">
+                                                        @recipient.Email
+                                                    </small>
+                                                </div>
+
+                                                <span class="badge signer-status-badge @recipientBadgeClass">
+                                                    @recipient.StatusLabel
+                                                </span>
+                                            </div>
+
+                                            <div class="signer-progress-track"
+                                                 role="progressbar"
+                                                 aria-label="Signing progress for @recipient.Name"
+                                                 aria-valuenow="@recipientProgress"
+                                                 aria-valuemin="0"
+                                                 aria-valuemax="100">
+                                                <div class="signer-progress-fill @recipientFillClass"
+                                                     style="width: @(recipientProgress)%; ">
+                                                </div>
+                                            </div>
+
+                                            <div class="signer-progress-caption">
+                                                <span>@recipient.StatusLabel</span>
+                                                <strong>
+                                                    @(signerStatusesAvailable || isSignedOrCompleted
+                                                        ? $"{recipientProgress}%"
+                                                        : "—")
+                                                </strong>
+                                            </div>
+                                        </div>
+                                    }
+                                </div>
                             </div>
                         }
 
+                        @if (isFailed)
+                        {
+                            <div class="alert alert-danger mt-2 mb-0">
+                                <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+                                This workflow requires attention. Check the workflow
+                                error details before trying again.
+                            </div>
+                        }
+
+                        @if (isSigned)
+                        {
+                            <div class="alert alert-info mt-2 mb-0">
+                                <i class="bi bi-info-circle" aria-hidden="true"></i>
+                                All signatures have been completed. The signed
+                                document is awaiting successful DocuWare archival.
+                            </div>
+                        }
+
+                        @if (isCompleted)
+                        {
+                            <div class="alert alert-success mt-2 mb-0">
+                                <i class="bi bi-check-circle" aria-hidden="true"></i>
+                                All signatures have been completed and the signed PDF
+                                has been saved in the local File Cabinet.
+                            </div>
+                        }
                     </div>
 
-                    <!-- AGREEMENT-LEVEL ACTIVITY TRACKER -->
+                    @if (canConfirmAndSend)
+                    {
+                        <div class="mt-3 pt-3 border-top">
+                            <div class="alert alert-info mb-3">
+                                <i class="bi bi-info-circle" aria-hidden="true"></i>
+                                <strong>Adobe has not confirmed the automatic send.</strong>
+                                The agreement already exists. Retry sending
+                                this same agreement to the assigned recipients;
+                                do not create another signing request.
+                            </div>
 
-                    <div class="progress-track">
+                            <form method="post"
+                                  asp-page-handler="ConfirmAndSend"
+                                  class="confirm-send-form"
+                                  onsubmit="return confirm('Are you sure you want to confirm and send this existing agreement to all assigned recipients for signature?');">
+                                <input type="hidden"
+                                       name="agreementId"
+                                       value="@dashboardItem.AgreementId" />
 
-                        <span class="step @(item.Progress >= 1 ? "done" : "")">
-                            <i aria-hidden="true"></i>
-                            Emailed
-                        </span>
+                                <button type="submit" class="btn btn-primary w-100">
+                                    <i class="bi bi-send-fill" aria-hidden="true"></i>
+                                    Retry Sending to Signers
+                                </button>
+                            </form>
+                        </div>
+                    }
 
-                        <span class="track-line"></span>
-
-                        <span class="step @(item.Progress >= 2 ? "done" : "")">
-                            <i aria-hidden="true"></i>
-                            Opened
-                        </span>
-
-                        <span class="track-line"></span>
-
-                        <span class="step @(item.Progress >= 3 ? "done" : "")">
-                            <i aria-hidden="true"></i>
-                            Signed
-                        </span>
-
-                        <span class="track-line"></span>
-
-                        <span class="step @(item.Progress >= 4 ? "done" : "")">
-                            <i aria-hidden="true"></i>
-                            @item.FinalStep
-                        </span>
-
-                    </div>
-
+                    @if (canOpenPendingPage)
+                    {
+                        <div class="mt-3 pt-3 border-top">
+                            <a class="tracking-manage-link" href="@pendingPageUrl">
+                                <i class="bi bi-people" aria-hidden="true"></i>
+                                Manage signatures
+                                <i class="bi bi-arrow-up-right manage-arrow" aria-hidden="true"></i>
+                            </a>
+                        </div>
+                    }
                 </article>
             }
-
-        </section>
+        </div>
     }
     else
     {
         <div class="empty-state">
-
-            <i class="bi bi-file-earmark-text" aria-hidden="true"></i>
-
-            <h3>No signing activity yet</h3>
-
+            <i class="bi bi-pen" aria-hidden="true"></i>
+            <h3>No documents are being signed right now</h3>
             <p>
-                Your Adobe Sign activity will appear here.
+                Documents waiting for recipients to sign will appear here.
+                Agreements with a failed automatic send remain here so you
+                can retry the existing agreement without creating a duplicate.
             </p>
+        </div>
+    }
+</section>
 
+<!-- =====================================================
+     DOCUMENT TRACKING TABLE
+     ===================================================== -->
+
+<section id="documentTrackingSection" class="document-tracking-section">
+
+    <div class="section-heading">
+        <div>
+            <h2 id="trackingSectionTitle">
+                @(isInitialCompletedView
+                    ? "Completed Documents"
+                    : isInitialUploadedView
+                        ? "Uploaded Documents"
+                        : "Document Tracking")
+            </h2>
+
+            <p id="trackingSectionDescription">
+                @(isInitialCompletedView
+                    ? "All documents whose signatures are complete and whose signed PDFs have been saved in your local File Cabinet."
+                    : isInitialUploadedView
+                        ? "Documents represented in your local File Cabinet, including saved workflows and completed agreements."
+                        : "Live documents currently present in your configured DocuWare file cabinet, together with their signing information and current workflow status.")
+            </p>
+        </div>
+
+        <div class="document-tracking-header-actions">
+            @if (Model.DocuWareDocumentsLoaded)
+            {
+                <span class="document-tracking-live-indicator">
+                    <span class="document-tracking-live-dot" aria-hidden="true"></span>
+                    Live DocuWare listing
+                </span>
+            }
+
+            <span id="trackingDocumentCount" class="small text-secondary">
+                @trackingItems.Count document(s)
+            </span>
+
+            <a class="btn btn-outline-primary btn-sm tracking-refresh-button"
+               asp-page="/Index">
+                <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+                Refresh from DocuWare
+            </a>
+        </div>
+    </div>
+
+    @if (!Model.DocuWareDocumentsLoaded)
+    {
+        <div class="alert alert-warning" role="alert">
+            <i class="bi bi-exclamation-triangle" aria-hidden="true"></i>
+            The live DocuWare listing is unavailable. Saved signing workflows
+            and locally saved completed PDFs can still be displayed below.
+            @if (!string.IsNullOrWhiteSpace(Model.DocuWareError))
+            {
+                <span>@Model.DocuWareError</span>
+            }
         </div>
     }
 
+    @if (trackingItems.Any())
+    {
+        <div class="document-tracking-table-wrapper">
+            <table class="document-tracking-table">
+                <thead>
+                    <tr>
+                        <th scope="col">Document</th>
+                        <th scope="col">Category</th>
+                        <th scope="col">Signer(s)</th>
+                        <th scope="col">Status</th>
+                        <th scope="col">Signing progress</th>
+                        <th scope="col">Date created / sent</th>
+                        <th scope="col">Action</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+                    @foreach (var entry in trackingItems)
+                    {
+                        var dashboardItem = entry.Item;
+                        var document = dashboardItem.Document;
+
+                        var status = dashboardItem.Status ?? "Uploaded";
+                        var statusColor = DocumentCategorizer.StatusColor(status);
+
+                        var signerCount = dashboardItem.Recipients.Count;
+                        var signedSignerCount = dashboardItem.Recipients.Count(
+                            recipient => recipient.IsSigned);
+
+                        var signerStatusesAvailable =
+                            signerCount > 0 &&
+                            dashboardItem.Recipients.All(recipient =>
+                                !string.Equals(
+                                    recipient.Status,
+                                    "UNKNOWN",
+                                    StringComparison.OrdinalIgnoreCase));
+
+                        var isFailed = string.Equals(
+                            status,
+                            "Failed",
+                            StringComparison.OrdinalIgnoreCase);
+
+                        var isSignedOrCompleted =
+                            string.Equals(status, "Signed", StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(status, "Completed", StringComparison.OrdinalIgnoreCase);
+
+                        var signerProgress = isSignedOrCompleted
+                            ? 100
+                            : signerStatusesAvailable
+                                ? (int)Math.Round(
+                                    signedSignerCount * 100d / signerCount,
+                                    MidpointRounding.AwayFromZero)
+                                : 0;
+
+                        var canOpenPendingPage = dashboardItem.CanManageSignatures;
+
+                        var pendingPageUrl = canOpenPendingPage
+                            ? Url.Page(
+                                "/Pending/Index",
+                                values: new { agreementId = dashboardItem.AgreementId })
+                            : null;
+
+                        var canPreviewSignedPdf =
+                            dashboardItem.CanPreviewSignedPdf &&
+                            dashboardItem.WorkflowId.HasValue;
+
+                        var previewPdfUrl = canPreviewSignedPdf
+                            ? Url.Page(
+                                "/FileCabinet/Index",
+                                "Preview",
+                                new { id = dashboardItem.WorkflowId })
+                            : null;
+
+                        var progressClass = isFailed
+                            ? "is-failed"
+                            : isSignedOrCompleted
+                                ? "is-complete"
+                                : string.Empty;
+
+                        DateTime? trackingDate = dashboardItem.HasWorkflow
+                            ? dashboardItem.SentAtUtc ?? dashboardItem.UploadedAtUtc
+                            : dashboardItem.UploadedAtUtc;
+
+                        var trackingDateDisplay = trackingDate.HasValue
+                            ? trackingDate.Value
+                                .ToLocalTime()
+                                .ToString("dd MMM yyyy, HH:mm")
+                            : "Not available";
+
+                        var trackingSearch = string.Join(
+                            " ",
+                            new[]
+                            {
+                                document.Name,
+                                document.Id.ToString(),
+                                document.DocumentType ?? string.Empty,
+                                entry.Cat.Name,
+                                status,
+                                string.Join(
+                                    " ",
+                                    dashboardItem.Recipients.Select(recipient =>
+                                        $"{recipient.Name} {recipient.Email} {recipient.StatusLabel}"))
+                            })
+                            .ToLowerInvariant();
+
+                        var workflowId = dashboardItem.WorkflowId;
+
+                        var isCountedAsCompleted =
+                            workflowId.HasValue &&
+                            completedWorkflowIds.Contains(workflowId.Value);
+
+                        var isCountedAsUploaded =
+                            workflowId.HasValue &&
+                            uploadedWorkflowIds.Contains(workflowId.Value);
+
+                        <tr class="tracking-row"
+                            data-status="@status"
+                            data-completed-saved="@(isCountedAsCompleted ? "true" : "false")"
+                            data-uploaded="@(isCountedAsUploaded ? "true" : "false")"
+                            data-category="@entry.Cat.Name"
+                            data-search="@trackingSearch">
+
+                            <td>
+                                <div class="tracking-document-name">
+                                    @if (canPreviewSignedPdf && !string.IsNullOrWhiteSpace(previewPdfUrl))
+                                    {
+                                        <a class="tracking-document-link"
+                                           href="@previewPdfUrl"
+                                           target="_blank"
+                                           rel="noopener noreferrer"
+                                           title="Preview signed PDF in a new browser tab"
+                                           aria-label="Preview signed PDF for @document.Name">
+                                            @document.Name
+                                            <i class="bi bi-box-arrow-up-right preview-icon" aria-hidden="true"></i>
+                                        </a>
+                                    }
+                                    else if (canOpenPendingPage && !string.IsNullOrWhiteSpace(pendingPageUrl))
+                                    {
+                                        <a class="tracking-document-link"
+                                           href="@pendingPageUrl"
+                                           title="Open signing details for @document.Name"
+                                           aria-label="Open pending signatures for @document.Name">
+                                            @document.Name
+                                        </a>
+                                    }
+                                    else
+                                    {
+                                        @document.Name
+                                    }
+                                </div>
+
+                                <span class="tracking-document-id">
+                                    DocuWare ID: @document.Id
+                                </span>
+
+                                @if (!string.IsNullOrWhiteSpace(document.DocumentType))
+                                {
+                                    <span class="tracking-document-id">
+                                        Type: @document.DocumentType
+                                    </span>
+                                }
+                            </td>
+
+                            <td>
+                                <span class="tracking-category category-@entry.Cat.Css">
+                                    @entry.Cat.Name
+                                </span>
+                            </td>
+
+                            <td>
+                                <div class="tracking-signers">
+                                    @if (dashboardItem.Recipients.Any())
+                                    {
+                                        @foreach (var recipient in dashboardItem.Recipients)
+                                        {
+                                            <div class="tracking-signer">
+                                                <span class="tracking-signer-name">
+                                                    @recipient.Name
+                                                </span>
+                                                <span class="tracking-signer-status">
+                                                    @recipient.StatusLabel
+                                                </span>
+                                            </div>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <span class="tracking-no-signers">
+                                            No signers assigned
+                                        </span>
+                                    }
+                                </div>
+                            </td>
+
+                            <td>
+                                <span class="document-status st-@statusColor @dashboardItem.StatusClass">
+                                    <i class="sdot" aria-hidden="true"></i>
+                                    @status
+                                </span>
+                            </td>
+
+                            <td>
+                                <div class="tracking-progress">
+                                    <div class="tracking-progress-label">
+                                        @if (isSignedOrCompleted)
+                                        {
+                                            <strong>@signedSignerCount / @signerCount</strong>
+                                            <span>100%</span>
+                                        }
+                                        else if (signerStatusesAvailable)
+                                        {
+                                            <strong>@signedSignerCount / @signerCount</strong>
+                                            <span>@signerProgress%</span>
+                                        }
+                                        else if (signerCount > 0)
+                                        {
+                                            <strong>Unavailable</strong>
+                                            <span>—</span>
+                                        }
+                                        else
+                                        {
+                                            <strong>No signers</strong>
+                                            <span>—</span>
+                                        }
+                                    </div>
+
+                                    <div class="tracking-progress-track"
+                                         role="progressbar"
+                                         aria-label="Signing progress for @document.Name"
+                                         aria-valuenow="@(signerStatusesAvailable || isSignedOrCompleted ? signerProgress : 0)"
+                                         aria-valuemin="0"
+                                         aria-valuemax="100">
+                                        <div class="tracking-progress-fill @progressClass"
+                                             style="width: @(signerStatusesAvailable || isSignedOrCompleted ? signerProgress : 0)%; ">
+                                        </div>
+                                    </div>
+                                </div>
+                            </td>
+
+                            <td>
+                                <div class="tracking-date">
+                                    @trackingDateDisplay
+                                </div>
+
+                                @if (dashboardItem.HasWorkflow &&
+                                     string.Equals(
+                                         status,
+                                         "Authoring",
+                                         StringComparison.OrdinalIgnoreCase))
+                                {
+                                    <small class="text-secondary">
+                                        Created — not yet sent
+                                    </small>
+                                }
+                            </td>
+
+                            <td>
+                                <div class="tracking-action">
+                                    @if (canOpenPendingPage && !string.IsNullOrWhiteSpace(pendingPageUrl))
+                                    {
+                                        <a class="tracking-action-button tracking-manage-button"
+                                           href="@pendingPageUrl"
+                                           title="Manage recipients and signing reminders">
+                                            <i class="bi bi-people" aria-hidden="true"></i>
+                                            Manage Signatures
+                                        </a>
+                                    }
+
+                                    <a class="tracking-action-button tracking-file-button"
+                                       asp-page="/FileCabinet/Index"
+                                       title="Open DocuWare File Cabinet">
+                                        <i class="bi bi-folder2-open" aria-hidden="true"></i>
+                                        File Cabinet
+                                    </a>
+
+                                    @* Never submit a workflow's fallback display ID
+                                       to the DocuWare deletion handler. *@
+                                    @if (dashboardItem.CanDeleteFromDocuWare)
+                                    {
+                                        <form method="post"
+                                              asp-page-handler="DeleteTrackingDocument"
+                                              class="tracking-delete-form"
+                                              data-document-name="@document.Name">
+                                            <input type="hidden"
+                                                   name="documentId"
+                                                   value="@document.Id" />
+
+                                            <button type="submit"
+                                                    class="tracking-action-button tracking-delete-button"
+                                                    title="Move this document to the DocuWare Trash Bin"
+                                                    aria-label="Move @document.Name to the DocuWare Trash Bin">
+                                                <i class="bi bi-trash" aria-hidden="true"></i>
+                                                Delete
+                                            </button>
+                                        </form>
+                                    }
+                                </div>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+    else
+    {
+        <div class="tracking-empty">
+            <i class="bi bi-file-earmark-text" aria-hidden="true" />
+
+            <h3 id="trackingEmptyHeading">
+                @(isInitialCompletedView
+                    ? "No completed documents found"
+                    : isInitialUploadedView
+                        ? "No uploaded documents found"
+                        : !Model.DocuWareDocumentsLoaded
+                            ? "No saved documents are available"
+                            : "No documents currently present in DocuWare")
+            </h3>
+
+            <p id="trackingEmptyDescription">
+                @(isInitialCompletedView
+                    ? "Documents will appear here after all signatures are complete and the signed PDF has been saved in the local File Cabinet."
+                    : isInitialUploadedView
+                        ? "Documents included in the File Cabinet will appear here."
+                        : !Model.DocuWareDocumentsLoaded
+                            ? "The live DocuWare listing could not be loaded, and there are no saved workflows available to display."
+                            : "DocuWare was successfully contacted, but no documents were returned from the configured file cabinet.")
+            </p>
+
+            <a class="btn btn-outline-primary btn-sm" asp-page="/Index">
+                <i class="bi bi-arrow-clockwise" aria-hidden="true"></i>
+                Refresh
+            </a>
+        </div>
+    }
 </section>
 
 <!-- =====================================================
      SEARCH EMPTY STATE
-===================================================== -->
+     ===================================================== -->
 
-<div id="emptyState" class="empty-state d-none">
-
+<div id="emptyState"
+     class="empty-state d-none"
+     role="status"
+     aria-live="polite">
     <i class="bi bi-search" aria-hidden="true"></i>
-
     <h3>No documents found</h3>
-
-    <p>
-        Try another search term or status filter.
-    </p>
-
+    <p>Try another search term or status filter.</p>
 </div>
 
 <!-- =====================================================
      DASHBOARD INTERACTIONS
-===================================================== -->
+     ===================================================== -->
 
 <script>
     document.addEventListener("DOMContentLoaded", function () {
 
-        const searchInput =
-            document.getElementById("documentSearch");
-
-        const filterButtons =
-            document.querySelectorAll(".status-filter");
-
-        const emptyState =
-            document.getElementById("emptyState");
-
-        const documents =
-            document.querySelectorAll(
-                ".docuware-card, #activityList .document-card"
-            );
+        const searchInput = document.getElementById("documentSearch");
+        const filterButtons = document.querySelectorAll(".status-filter");
+        const emptyState = document.getElementById("emptyState");
+        const documents = document.querySelectorAll(".docuware-card, .tracking-row");
+        const toolbar = document.querySelector(".toolbar");
+        const signingDocumentsSection = document.getElementById("signingDocumentsSection");
+        const trackingSectionTitle = document.getElementById("trackingSectionTitle");
+        const trackingSectionDescription = document.getElementById("trackingSectionDescription");
+        const trackingDocumentCount = document.getElementById("trackingDocumentCount");
+        const trackingEmptyHeading = document.getElementById("trackingEmptyHeading");
+        const trackingEmptyDescription = document.getElementById("trackingEmptyDescription");
 
         let activeFilter = "all";
 
-        // --------------------------------------------------
-        // SEARCH AND FILTER
-        // --------------------------------------------------
-
         function filterDocuments() {
-
             const searchValue = searchInput
                 ? searchInput.value.toLowerCase().trim()
                 : "";
 
             let visibleCount = 0;
+            let visibleTrackingCount = 0;
+
+            const normalizedFilter = activeFilter.toLowerCase();
+            const completedView = normalizedFilter === "completed";
+            const uploadedView = normalizedFilter === "uploaded";
+            const tableView = completedView || uploadedView;
 
             documents.forEach(function (doc) {
-
                 const status = doc.dataset.status || "";
                 const searchText = doc.dataset.search || "";
 
-                const matchesSearch =
-                    searchText.includes(searchValue);
+                const matchesSearch = searchText.includes(searchValue);
 
-                const matchesFilter =
-                    activeFilter === "all" ||
-                    status.toLowerCase() === activeFilter.toLowerCase();
+                let matchesFilter;
 
-                const visible =
-                    matchesSearch && matchesFilter;
+                if (completedView) {
+                    matchesFilter =
+                        doc.classList.contains("tracking-row") &&
+                        doc.dataset.completedSaved === "true";
+                } else if (uploadedView) {
+                    matchesFilter =
+                        doc.classList.contains("tracking-row") &&
+                        doc.dataset.uploaded === "true";
+                } else {
+                    matchesFilter =
+                        activeFilter === "all" ||
+                        status.toLowerCase() === normalizedFilter;
+                }
+
+                const visible = matchesSearch && matchesFilter;
 
                 doc.style.display = visible ? "" : "none";
 
                 if (visible) {
                     visibleCount++;
+
+                    if (doc.classList.contains("tracking-row")) {
+                        visibleTrackingCount++;
+                    }
                 }
             });
 
+            // Both Uploaded and Completed are represented by saved workflow
+            // records in the tracking table, not by live signing cards.
+            if (signingDocumentsSection) {
+                signingDocumentsSection.hidden = tableView;
+            }
+
+            if (trackingSectionTitle) {
+                trackingSectionTitle.textContent = completedView
+                    ? "Completed Documents"
+                    : uploadedView
+                        ? "Uploaded Documents"
+                        : "Document Tracking";
+            }
+
+            if (trackingSectionDescription) {
+                trackingSectionDescription.textContent = completedView
+                    ? "All documents whose signatures are complete and whose signed PDFs have been saved in your local File Cabinet."
+                    : uploadedView
+                        ? "Documents represented in your local File Cabinet, including saved workflows and completed agreements."
+                        : "Live documents currently present in your configured DocuWare file cabinet, together with their signing information and current workflow status.";
+            }
+
+            if (trackingDocumentCount) {
+                trackingDocumentCount.textContent = tableView
+                    ? `${visibleTrackingCount} document(s)`
+                    : `${visibleTrackingCount} document(s)`;
+            }
+
+            // Hide the general empty state when there are no records at all.
+            // The table has its own empty-state message for an empty dataset.
             if (emptyState) {
+                const shouldShowEmpty = documents.length > 0 && visibleCount === 0;
 
-                const hasDocuments = documents.length > 0;
+                emptyState.classList.toggle("d-none", !shouldShowEmpty);
 
-                emptyState.classList.toggle(
-                    "d-none",
-                    !hasDocuments || visibleCount > 0
-                );
+                const heading = emptyState.querySelector("h3");
+                const paragraph = emptyState.querySelector("p");
+
+                if (completedView) {
+                    if (heading) {
+                        heading.textContent = "No completed documents found";
+                    }
+
+                    if (paragraph) {
+                        paragraph.textContent =
+                            "Documents will appear here after all signatures are complete and the signed PDF has been saved in the local File Cabinet.";
+                    }
+                } else if (uploadedView) {
+                    if (heading) {
+                        heading.textContent = "No uploaded documents found";
+                    }
+
+                    if (paragraph) {
+                        paragraph.textContent =
+                            "Documents included in the File Cabinet will appear here.";
+                    }
+                } else {
+                    if (heading) {
+                        heading.textContent = "No documents found";
+                    }
+
+                    if (paragraph) {
+                        paragraph.textContent =
+                            "Try another search term or status filter.";
+                    }
+                }
+            }
+
+            // When the user searches within a table filter, give a specific
+            // message without changing the underlying server-side collection.
+            if (trackingEmptyHeading && trackingEmptyDescription && tableView) {
+                if (visibleTrackingCount === 0 && searchValue.length > 0) {
+                    trackingEmptyHeading.textContent = completedView
+                        ? "No matching completed documents"
+                        : "No matching uploaded documents";
+
+                    trackingEmptyDescription.textContent =
+                        "Try another search term.";
+                } else if (visibleTrackingCount === 0) {
+                    trackingEmptyHeading.textContent = completedView
+                        ? "No completed documents found"
+                        : "No uploaded documents found";
+
+                    trackingEmptyDescription.textContent = completedView
+                        ? "Documents will appear here after all signatures are complete and the signed PDF has been saved in the local File Cabinet."
+                        : "Documents included in the File Cabinet will appear here.";
+                }
             }
         }
 
-        if (searchInput) {
-            searchInput.addEventListener(
-                "input",
-                filterDocuments
-            );
+        function setActiveFilter(nextFilter, updateUrl) {
+            const matchingButton = Array.from(filterButtons).find(button =>
+                (button.dataset.filter || "all").toLowerCase() ===
+                String(nextFilter).toLowerCase());
+
+            activeFilter = matchingButton
+                ? matchingButton.dataset.filter || "all"
+                : "all";
+
+            filterButtons.forEach(function (button) {
+                const isActive = button === matchingButton;
+
+                button.classList.toggle("active", isActive);
+                button.setAttribute("aria-pressed", isActive ? "true" : "false");
+            });
+
+            if (updateUrl) {
+                const url = new URL(window.location.href);
+
+                if (activeFilter === "all") {
+                    url.searchParams.delete("status");
+                } else {
+                    url.searchParams.set("status", activeFilter);
+                }
+
+                window.history.replaceState(
+                    {},
+                    "",
+                    url.pathname + url.search + url.hash
+                );
+            }
+
+            if (searchInput) {
+                const normalizedFilter = activeFilter.toLowerCase();
+
+                searchInput.placeholder =
+                    normalizedFilter === "completed"
+                        ? "Search completed documents..."
+                        : normalizedFilter === "uploaded"
+                            ? "Search uploaded documents..."
+                            : "Search your documents...";
+            }
+
+            filterDocuments();
         }
 
-        // --------------------------------------------------
-        // STATUS FILTER BUTTONS
-        // --------------------------------------------------
+        if (searchInput) {
+            searchInput.addEventListener("input", filterDocuments);
+        }
 
         filterButtons.forEach(function (button) {
-
             button.addEventListener("click", function () {
-
-                filterButtons.forEach(function (item) {
-
-                    item.classList.remove("active");
-                    item.setAttribute("aria-pressed", "false");
-
-                });
-
-                button.classList.add("active");
-                button.setAttribute("aria-pressed", "true");
-
-                activeFilter =
-                    button.dataset.filter || "all";
-
-                filterDocuments();
+                setActiveFilter(button.dataset.filter || "all", true);
             });
         });
 
-        filterDocuments();
+        // Restore the requested filter when the page loads.
+        setActiveFilter(toolbar?.dataset.initialFilter || "all", false);
 
         // --------------------------------------------------
         // COUNT-UP STATISTICS ANIMATION
@@ -1108,28 +2254,16 @@ else
             window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
         if (!prefersReducedMotion) {
-
             document.querySelectorAll("[data-count]").forEach(function (el) {
-
-                const target =
-                    parseInt(el.dataset.count, 10) || 0;
-
+                const target = parseInt(el.dataset.count, 10) || 0;
                 const start = performance.now();
                 const duration = 1100;
 
                 function tick(now) {
+                    const progress = Math.min((now - start) / duration, 1);
+                    const easedProgress = 1 - Math.pow(1 - progress, 3);
 
-                    const progress = Math.min(
-                        (now - start) / duration,
-                        1
-                    );
-
-                    const easedProgress =
-                        1 - Math.pow(1 - progress, 3);
-
-                    el.textContent = Math.round(
-                        target * easedProgress
-                    );
+                    el.textContent = Math.round(target * easedProgress);
 
                     if (progress < 1) {
                         requestAnimationFrame(tick);
@@ -1141,25 +2275,15 @@ else
         }
 
         // --------------------------------------------------
-        // PREVENT DOUBLE SUBMISSION OF CONFIRMATION
+        // PREVENT DOUBLE SUBMISSION - CONFIRM AND SEND
         // --------------------------------------------------
 
-        document.querySelectorAll(
-            ".confirm-send-form"
-        ).forEach(function (form) {
-
-            form.addEventListener("submit", function (event) {
-
-                // The inline confirmation runs before this handler.
-                // If the user cancels, the submit event does not fire.
-                const button = form.querySelector(
-                    'button[type="submit"]'
-                );
+        document.querySelectorAll(".confirm-send-form").forEach(function (form) {
+            form.addEventListener("submit", function () {
+                const button = form.querySelector('button[type="submit"]');
 
                 if (button) {
-
                     button.disabled = true;
-
                     button.innerHTML =
                         '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>' +
                         'Sending agreement...';
@@ -1167,5 +2291,60 @@ else
             });
         });
 
+        // --------------------------------------------------
+        // DELETE DOCUWARE DOCUMENT
+        // --------------------------------------------------
+
+        document.querySelectorAll(".tracking-delete-form").forEach(function (form) {
+            form.addEventListener("submit", function (event) {
+                const documentName = form.dataset.documentName || "this document";
+
+                const confirmed = window.confirm(
+                    "Are you sure you want to move '" +
+                    documentName +
+                    "' to the DocuWare Trash Bin?\n\n" +
+                    "The document will be removed from the active file cabinet listing. " +
+                    "This action does not permanently delete the document."
+                );
+
+                if (!confirmed) {
+                    event.preventDefault();
+                    return;
+                }
+
+                const button = form.querySelector('button[type="submit"]');
+
+                if (button) {
+                    button.disabled = true;
+                    button.setAttribute("aria-busy", "true");
+                    button.innerHTML =
+                        '<span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>' +
+                        'Moving to Trash...';
+                }
+            });
+        });
+
+        // --------------------------------------------------
+        // REFRESH FROM DOCUWARE
+        // --------------------------------------------------
+
+        document.querySelectorAll(".tracking-refresh-button").forEach(function (button) {
+            button.addEventListener("click", function () {
+                button.classList.add("disabled");
+                button.setAttribute("aria-disabled", "true");
+
+                const icon = button.querySelector("i");
+
+                if (icon) {
+                    icon.className = "spinner-border spinner-border-sm";
+                }
+
+                const label = button.lastChild;
+
+                if (label && label.nodeType === Node.TEXT_NODE) {
+                    label.textContent = " Refreshing...";
+                }
+            });
+        });
     });
 </script>

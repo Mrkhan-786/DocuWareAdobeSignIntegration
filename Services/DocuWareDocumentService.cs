@@ -1,4 +1,5 @@
-﻿using System;
+﻿
+using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
@@ -10,6 +11,7 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 
@@ -18,9 +20,26 @@ namespace DocuWareAdobeSignIntegration.Services;
 public class DocuWareDocumentService
 {
     private const long MaxFileSizeBytes = 100L * 1024L * 1024L;
-    private const long MaxOriginalUploadSizeBytes = 10L * 1024L * 1024L;
+    private const long MaxOriginalUploadSizeBytes = 100L * 1024L * 1024L;
     private const int BufferSize = 81920;
+    private const int MaxApiResponseBytes = 1024 * 1024;
+    private const int MaxJsonDepth = 32;
+    private const int MaxDocumentIdLength = 256;
+    private const int MaxSectionIdLength = 256;
+    private const int MaxCabinetIdLength = 256;
+    private const int MaxAccessTokenLength = 16384;
+    private const int MaxFileNameLength = 255;
+    private const int MaxIndexFieldCount = 100;
+    private const int MaxIndexFieldNameLength = 100;
+    private const int MaxIndexFieldValueLength = 4000;
     private const string RequestDateField = "REQUEST_DATE";
+
+    private static readonly JsonDocumentOptions SafeJsonOptions = new()
+    {
+        MaxDepth = MaxJsonDepth,
+        CommentHandling = JsonCommentHandling.Disallow,
+        AllowTrailingCommas = false
+    };
 
     private static readonly string[] EditableFields =
     {
@@ -62,13 +81,22 @@ public class DocuWareDocumentService
             GetDocumentFieldsUrl(documentId),
             accessToken);
 
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
-        var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+        using var response = await _httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
 
-        HandleDocuWareResponse(response, responseBody, "retrieve document index fields");
+        var responseBody = await ReadBoundedResponseBodyAsync(response, cancellationToken);
 
-        using var json = JsonDocument.Parse(responseBody);
-        var result = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        HandleDocuWareResponse(
+            response,
+            responseBody,
+            "retrieve document index fields");
+
+        using var json = JsonDocument.Parse(responseBody, SafeJsonOptions);
+
+        var result = new Dictionary<string, string?>(
+            StringComparer.OrdinalIgnoreCase);
 
         foreach (var fieldName in EditableFields)
         {
@@ -76,12 +104,14 @@ public class DocuWareDocumentService
         }
 
         var root = json.RootElement;
+
         if (!TryGetPropertyIgnoreCase(root, "Field", out var fieldsElement) &&
             !TryGetPropertyIgnoreCase(root, "Fields", out fieldsElement))
         {
             _logger.LogWarning(
                 "DocuWare returned no Field or Fields collection for document {DocumentId}.",
                 documentId);
+
             return result;
         }
 
@@ -99,7 +129,9 @@ public class DocuWareDocumentService
             }
 
             var fieldName = nameElement.GetString();
-            if (string.IsNullOrWhiteSpace(fieldName) || !result.ContainsKey(fieldName))
+
+            if (string.IsNullOrWhiteSpace(fieldName) ||
+                !result.ContainsKey(fieldName))
             {
                 continue;
             }
@@ -135,9 +167,37 @@ public class DocuWareDocumentService
             throw new ArgumentNullException(nameof(indexFields));
         }
 
+        if (indexFields.Count > EditableFields.Length)
+        {
+            throw new ArgumentException(
+                "Too many document index fields were supplied.",
+                nameof(indexFields));
+        }
+
         var suppliedFields = new Dictionary<string, string?>(
-            indexFields,
             StringComparer.OrdinalIgnoreCase);
+
+        foreach (var field in indexFields)
+        {
+            if (string.IsNullOrWhiteSpace(field.Key) ||
+                field.Key.Length > MaxIndexFieldNameLength ||
+                ContainsControlCharacters(field.Key) ||
+                !EditableFields.Contains(field.Key, StringComparer.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException(
+                    "An unsupported document index field was supplied.",
+                    nameof(indexFields));
+            }
+
+            ValidateIndexFieldValue(field.Value);
+
+            if (!suppliedFields.TryAdd(field.Key, field.Value))
+            {
+                throw new ArgumentException(
+                    "Duplicate document index fields were supplied.",
+                    nameof(indexFields));
+            }
+        }
 
         foreach (var fieldName in EditableFields)
         {
@@ -152,6 +212,7 @@ public class DocuWareDocumentService
         var fields = EditableFields.Select(fieldName =>
         {
             var value = suppliedFields[fieldName];
+
             var isDate = fieldName.Equals(
                 RequestDateField,
                 StringComparison.OrdinalIgnoreCase);
@@ -159,31 +220,148 @@ public class DocuWareDocumentService
             return new
             {
                 FieldName = fieldName,
+
                 Item = isDate
-                    ? (string.IsNullOrWhiteSpace(value) ? null : NormalizeDocuWareDate(value))
+                    ? (string.IsNullOrWhiteSpace(value)
+                        ? null
+                        : NormalizeDocuWareDate(value))
                     : value?.Trim(),
+
                 ItemElementName = isDate ? "Date" : "String"
             };
         }).ToArray();
 
-        var payload = new { Field = fields };
+        var payload = new
+        {
+            Field = fields,
+            ForceUpdate = true
+        };
+
         var json = JsonSerializer.Serialize(payload);
+        var url = GetDocumentFieldsUrl(documentId);
+
+        _logger.LogInformation(
+            "DOCUWARE EDIT: Sending index-field update. DocumentId={DocumentId}; Fields={Fields}.",
+            documentId,
+            string.Join(", ", EditableFields));
 
         using var request = CreateRequest(
             HttpMethod.Put,
-            GetDocumentFieldsUrl(documentId),
+            url,
             accessToken);
 
-        request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+        request.Content = new StringContent(
+            json,
+            Encoding.UTF8,
+            "application/json");
 
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
-        var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+        using var response = await _httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
 
-        HandleDocuWareResponse(response, responseBody, "update document index fields");
+        var responseBody = await ReadBoundedResponseBodyAsync(
+            response,
+            cancellationToken);
+
+        HandleDocuWareResponse(
+            response,
+            responseBody,
+            "update document index fields");
 
         _logger.LogInformation(
-            "Successfully updated index fields for existing DocuWare document {DocumentId}.",
+            "DOCUWARE EDIT: Update request accepted. Verifying saved values for document {DocumentId}.",
             documentId);
+
+        var savedFields = await GetDocumentIndexFieldsAsync(
+            documentId,
+            accessToken,
+            cancellationToken);
+
+        var mismatches = new List<string>();
+
+        foreach (var fieldName in EditableFields)
+        {
+            suppliedFields.TryGetValue(
+                fieldName,
+                out var expectedValue);
+
+            savedFields.TryGetValue(
+                fieldName,
+                out var actualValue);
+
+            var isDate = fieldName.Equals(
+                RequestDateField,
+                StringComparison.OrdinalIgnoreCase);
+
+            var expected = isDate &&
+                           !string.IsNullOrWhiteSpace(expectedValue)
+                ? NormalizeDocuWareDate(expectedValue)
+                : expectedValue?.Trim();
+
+            if (!IndexValuesMatch(
+                fieldName,
+                expected,
+                actualValue))
+            {
+                mismatches.Add(fieldName);
+            }
+        }
+
+        if (mismatches.Count > 0)
+        {
+            _logger.LogError(
+                "DOCUWARE EDIT VERIFICATION FAILED: DocumentId={DocumentId}; MismatchedFields={Fields}.",
+                documentId,
+                string.Join(", ", mismatches));
+
+            throw new InvalidOperationException(
+                "DocuWare accepted the update request, but the saved values could not be verified for these fields: " +
+                string.Join(", ", mismatches) +
+                ". Check the DocuWare field configuration and permissions.");
+        }
+
+        _logger.LogInformation(
+            "DOCUWARE EDIT SUCCESS: All supplied index fields were saved and verified. DocumentId={DocumentId}.",
+            documentId);
+    }
+
+    private static bool IndexValuesMatch(
+        string fieldName,
+        string? expected,
+        string? actual)
+    {
+        if (fieldName.Equals(
+            RequestDateField,
+            StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(expected) &&
+                string.IsNullOrWhiteSpace(actual))
+            {
+                return true;
+            }
+
+            if (DateTime.TryParse(
+                    expected,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.None,
+                    out var expectedDate) &&
+                DateTime.TryParse(
+                    actual,
+                    CultureInfo.InvariantCulture,
+                    DateTimeStyles.None,
+                    out var actualDate))
+            {
+                return expectedDate.Date == actualDate.Date;
+            }
+
+            return false;
+        }
+
+        return string.Equals(
+            expected?.Trim() ?? string.Empty,
+            actual?.Trim() ?? string.Empty,
+            StringComparison.Ordinal);
     }
 
     // ======================================================
@@ -198,29 +376,45 @@ public class DocuWareDocumentService
         ValidateDocumentId(documentId);
         ValidateAccessToken(accessToken);
 
-        var urlTemplate = _configuration["DocuWare:DocumentDownloadUrlTemplate"];
+        var urlTemplate =
+            _configuration["DocuWare:DocumentDownloadUrlTemplate"];
+
         if (string.IsNullOrWhiteSpace(urlTemplate) ||
+            urlTemplate.Length > 2048 ||
+            ContainsControlCharacters(urlTemplate) ||
             !urlTemplate.Contains("{documentId}", StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException(
-                "DocuWare:DocumentDownloadUrlTemplate must be configured and contain {documentId}.");
+                "The DocuWare document download URL template is invalid.");
         }
 
+        var (configuredBaseUrl, _) = GetUploadConfiguration();
+        var configuredBaseUri = new Uri(configuredBaseUrl + "/", UriKind.Absolute);
         var downloadUrl = urlTemplate.Replace(
             "{documentId}",
             Uri.EscapeDataString(documentId),
             StringComparison.OrdinalIgnoreCase);
 
         if (!Uri.TryCreate(downloadUrl, UriKind.Absolute, out var downloadUri) ||
-            (downloadUri.Scheme != Uri.UriSchemeHttps && !downloadUri.IsLoopback))
+            !string.Equals(downloadUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(downloadUri.Host, configuredBaseUri.Host, StringComparison.OrdinalIgnoreCase) ||
+            downloadUri.Port != configuredBaseUri.Port ||
+            !string.IsNullOrEmpty(downloadUri.UserInfo) ||
+            !string.IsNullOrEmpty(downloadUri.Fragment))
         {
             throw new InvalidOperationException(
-                "The DocuWare document download URL is invalid.");
+                "The DocuWare document download URL must use the configured DocuWare HTTPS server.");
         }
 
-        using var request = new HttpRequestMessage(HttpMethod.Get, downloadUri);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/pdf"));
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            downloadUri);
+
+        request.Headers.Authorization =
+            new AuthenticationHeaderValue("Bearer", accessToken);
+
+        request.Headers.Accept.Add(
+            new MediaTypeWithQualityHeaderValue("application/pdf"));
 
         using var response = await _httpClient.SendAsync(
             request,
@@ -242,27 +436,60 @@ public class DocuWareDocumentService
 
         var responseBody = response.IsSuccessStatusCode
             ? string.Empty
-            : await response.Content.ReadAsStringAsync(cancellationToken);
+            : await ReadBoundedResponseBodyAsync(response, cancellationToken);
 
-        HandleDocuWareResponse(response, responseBody, "download document");
+        HandleDocuWareResponse(
+            response,
+            responseBody,
+            "download document");
+
         ValidateContentLength(response);
 
         var mediaType = response.Content.Headers.ContentType?.MediaType;
+
         if (!string.IsNullOrWhiteSpace(mediaType) &&
-            !mediaType.Equals("application/pdf", StringComparison.OrdinalIgnoreCase) &&
-            !mediaType.Equals("application/octet-stream", StringComparison.OrdinalIgnoreCase))
+            !mediaType.Equals(
+                "application/pdf",
+                StringComparison.OrdinalIgnoreCase) &&
+            !mediaType.Equals(
+                "application/octet-stream",
+                StringComparison.OrdinalIgnoreCase))
         {
-            throw new InvalidOperationException(
-                $"DocuWare returned unexpected content type: {mediaType}");
+            throw new InvalidDataException(
+                "DocuWare returned an unsupported document content type.");
         }
 
-        var directory = Path.Combine(Path.GetTempPath(), "DocuWareAdobeSignIntegration");
+        var directory = Path.Combine(
+            Path.GetTempPath(),
+            "DocuWareAdobeSignIntegration");
+
         Directory.CreateDirectory(directory);
-        var filePath = Path.Combine(directory, $"{Guid.NewGuid():N}.pdf");
+
+        var directoryAttributes = File.GetAttributes(directory);
+        if ((directoryAttributes & FileAttributes.ReparsePoint) != 0)
+        {
+            throw new InvalidOperationException(
+                "The temporary document directory is not a safe storage location.");
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(
+                directory,
+                UnixFileMode.UserRead |
+                UnixFileMode.UserWrite |
+                UnixFileMode.UserExecute);
+        }
+
+        var filePath = Path.Combine(
+            directory,
+            $"{Guid.NewGuid():N}.pdf");
 
         try
         {
-            await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
+            await using var input =
+                await response.Content.ReadAsStreamAsync(cancellationToken);
+
             await using var output = new FileStream(
                 filePath,
                 FileMode.CreateNew,
@@ -278,9 +505,11 @@ public class DocuWareDocumentService
             int bytesRead;
 
             while ((bytesRead = await input.ReadAsync(
-                buffer.AsMemory(0, buffer.Length), cancellationToken)) > 0)
+                buffer.AsMemory(0, buffer.Length),
+                cancellationToken)) > 0)
             {
                 totalBytes += bytesRead;
+
                 if (totalBytes > MaxFileSizeBytes)
                 {
                     throw new InvalidOperationException(
@@ -289,29 +518,51 @@ public class DocuWareDocumentService
 
                 if (firstBytesCount < firstBytes.Length)
                 {
-                    var count = Math.Min(firstBytes.Length - firstBytesCount, bytesRead);
-                    Array.Copy(buffer, 0, firstBytes, firstBytesCount, count);
+                    var count = Math.Min(
+                        firstBytes.Length - firstBytesCount,
+                        bytesRead);
+
+                    Array.Copy(
+                        buffer,
+                        0,
+                        firstBytes,
+                        firstBytesCount,
+                        count);
+
                     firstBytesCount += count;
                 }
 
-                await output.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
+                await output.WriteAsync(
+                    buffer.AsMemory(0, bytesRead),
+                    cancellationToken);
             }
 
             if (totalBytes == 0)
             {
-                throw new InvalidDataException("DocuWare returned an empty document.");
+                throw new InvalidDataException(
+                    "DocuWare returned an empty document.");
             }
 
             ValidatePdfHeader(firstBytes, firstBytesCount);
+
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(
+                    filePath,
+                    UnixFileMode.UserRead |
+                    UnixFileMode.UserWrite);
+            }
+
+            _logger.LogInformation(
+                "Downloaded DocuWare document. DocumentId={DocumentId}; Size={Size}.",
+                documentId,
+                totalBytes);
+
             return filePath;
         }
         catch
         {
-            if (File.Exists(filePath))
-            {
-                File.Delete(filePath);
-            }
-
+            TryDeleteFile(filePath);
             throw;
         }
     }
@@ -342,10 +593,11 @@ public class DocuWareDocumentService
         }
 
         var sectionId = idElement.ToString();
-        if (string.IsNullOrWhiteSpace(sectionId))
+
+        if (!IsSafeIdentifier(sectionId, MaxSectionIdLength))
         {
-            throw new InvalidOperationException(
-                $"DocuWare returned an empty section ID for document '{documentId}'.");
+            throw new InvalidDataException(
+                "DocuWare returned an invalid section ID.");
         }
 
         _logger.LogInformation(
@@ -358,12 +610,6 @@ public class DocuWareDocumentService
 
     // ======================================================
     // REPLACE EXISTING DOCUWARE DOCUMENT SECTION CONTENT
-    //
-    // Uses DocuWare's section-data endpoint:
-    // POST /FileCabinets/{FileCabinetId}/Sections/{SectionId}/Data?fileName={fileName}
-    //
-    // It updates the existing section; it does not create a
-    // new document and does not change the document ID.
     // ======================================================
 
     public async Task ReplaceDocumentSectionAsync(
@@ -377,14 +623,9 @@ public class DocuWareDocumentService
         ValidateDocumentId(documentId);
         ValidateAccessToken(accessToken);
 
-        if (string.IsNullOrWhiteSpace(sectionId))
-        {
-            throw new ArgumentException(
-                "A DocuWare section ID is required.",
-                nameof(sectionId));
-        }
-
+        ValidateSectionId(sectionId);
         ValidatePdfStream(signedPdfStream, fileName);
+
         var originalPosition = signedPdfStream.Position;
 
         try
@@ -395,31 +636,31 @@ public class DocuWareDocumentService
                 cancellationToken);
 
             var (baseUrl, cabinetId) = GetUploadConfiguration();
-            var safeFileName = Path.GetFileName(fileName);
-            if (string.IsNullOrWhiteSpace(safeFileName))
-            {
-                throw new ArgumentException(
-                    "A valid PDF filename is required.",
-                    nameof(fileName));
-            }
+
+            var safeFileName = ValidateFileName(fileName);
 
             var contentUrl =
                 $"{baseUrl}/FileCabinets/{Uri.EscapeDataString(cabinetId)}" +
                 $"/Sections/{Uri.EscapeDataString(sectionId)}/Data" +
                 $"?fileName={Uri.EscapeDataString(safeFileName)}";
 
-            using var request = new HttpRequestMessage(HttpMethod.Post, contentUrl);
+            using var request = new HttpRequestMessage(
+                HttpMethod.Post,
+                contentUrl);
+
             request.Headers.Authorization =
                 new AuthenticationHeaderValue("Bearer", accessToken);
+
             request.Headers.Accept.Add(
                 new MediaTypeWithQualityHeaderValue("application/json"));
 
             request.Content = new ByteArrayContent(fileBytes);
+
             request.Content.Headers.ContentType =
                 new MediaTypeHeaderValue("application/pdf");
 
             _logger.LogInformation(
-                "Uploading signed PDF to DocuWare section. DocumentId={DocumentId}, SectionId={SectionId}, FileName={FileName}, Size={Size} bytes.",
+                "Uploading signed PDF to DocuWare section. DocumentId={DocumentId}; SectionId={SectionId}; FileName={FileName}; Size={Size}.",
                 documentId,
                 sectionId,
                 safeFileName,
@@ -427,17 +668,19 @@ public class DocuWareDocumentService
 
             using var response = await _httpClient.SendAsync(
                 request,
-                HttpCompletionOption.ResponseContentRead,
+                HttpCompletionOption.ResponseHeadersRead,
                 cancellationToken);
 
-            var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            var responseBody =
+                await ReadBoundedResponseBodyAsync(response, cancellationToken);
+
             HandleDocuWareResponse(
                 response,
                 responseBody,
                 "replace document section content");
 
             _logger.LogInformation(
-                "DocuWare accepted the signed PDF replacement. DocumentId={DocumentId}, SectionId={SectionId}, FileName={FileName}, HTTP={StatusCode}.",
+                "DocuWare accepted the signed PDF replacement. DocumentId={DocumentId}; SectionId={SectionId}; FileName={FileName}; HTTP={StatusCode}.",
                 documentId,
                 sectionId,
                 safeFileName,
@@ -469,31 +712,45 @@ public class DocuWareDocumentService
 
         using var documentResponse = await _httpClient.SendAsync(
             documentRequest,
+            HttpCompletionOption.ResponseHeadersRead,
             cancellationToken);
 
-        var documentBody = await documentResponse.Content.ReadAsStringAsync(cancellationToken);
-        HandleDocuWareResponse(documentResponse, documentBody, "retrieve document sections");
+        var documentBody =
+            await ReadBoundedResponseBodyAsync(documentResponse, cancellationToken);
 
-        using var documentJson = JsonDocument.Parse(documentBody);
+        HandleDocuWareResponse(
+            documentResponse,
+            documentBody,
+            "retrieve document sections");
+
+        using var documentJson = JsonDocument.Parse(documentBody, SafeJsonOptions);
+
         var documentRoot = documentJson.RootElement;
 
         if (TryFindSectionsCollection(documentRoot, out var inlineSections))
         {
-            var matchingSection = FindMatchingSection(inlineSections, requestedSectionId);
+            var matchingSection = FindMatchingSection(
+                inlineSections,
+                requestedSectionId);
+
             if (matchingSection.HasValue)
             {
                 return matchingSection.Value.Clone();
             }
         }
 
-        var sectionsRelation = FindLinkProperty(documentRoot, "SectionsRelationLink");
+        var sectionsRelation =
+            FindLinkProperty(documentRoot, "SectionsRelationLink");
+
         if (string.IsNullOrWhiteSpace(sectionsRelation))
         {
             throw new InvalidOperationException(
                 $"DocuWare did not return a Sections collection or SectionsRelationLink for document '{documentId}'.");
         }
 
-        var sectionsUrl = ResolveAndValidateDocuWareLink(sectionsRelation);
+        var sectionsUrl =
+            ResolveAndValidateDocuWareLink(sectionsRelation);
+
         using var sectionsRequest = CreateRequest(
             HttpMethod.Get,
             sectionsUrl,
@@ -501,19 +758,27 @@ public class DocuWareDocumentService
 
         using var sectionsResponse = await _httpClient.SendAsync(
             sectionsRequest,
+            HttpCompletionOption.ResponseHeadersRead,
             cancellationToken);
 
-        var sectionsBody = await sectionsResponse.Content.ReadAsStringAsync(cancellationToken);
+        var sectionsBody =
+            await ReadBoundedResponseBodyAsync(sectionsResponse, cancellationToken);
+
         HandleDocuWareResponse(
             sectionsResponse,
             sectionsBody,
             "retrieve document section details");
 
-        using var sectionsJson = JsonDocument.Parse(sectionsBody);
-        if (!TryFindSectionsCollection(sectionsJson.RootElement, out var sections))
+        using var sectionsJson = JsonDocument.Parse(sectionsBody, SafeJsonOptions);
+
+        if (!TryFindSectionsCollection(
+            sectionsJson.RootElement,
+            out var sections))
         {
             if (IsSectionElement(sectionsJson.RootElement) &&
-                SectionMatches(sectionsJson.RootElement, requestedSectionId))
+                SectionMatches(
+                    sectionsJson.RootElement,
+                    requestedSectionId))
             {
                 return sectionsJson.RootElement.Clone();
             }
@@ -522,7 +787,10 @@ public class DocuWareDocumentService
                 $"DocuWare returned no section collection for document '{documentId}'.");
         }
 
-        var section = FindMatchingSection(sections, requestedSectionId);
+        var section = FindMatchingSection(
+            sections,
+            requestedSectionId);
+
         if (!section.HasValue)
         {
             throw new InvalidOperationException(
@@ -540,7 +808,10 @@ public class DocuWareDocumentService
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            if (TryGetPropertyIgnoreCase(element, "Sections", out var sectionsElement))
+            if (TryGetPropertyIgnoreCase(
+                element,
+                "Sections",
+                out var sectionsElement))
             {
                 if (sectionsElement.ValueKind == JsonValueKind.Array)
                 {
@@ -549,7 +820,10 @@ public class DocuWareDocumentService
                 }
 
                 if (sectionsElement.ValueKind == JsonValueKind.Object &&
-                    TryGetPropertyIgnoreCase(sectionsElement, "Section", out var nestedSection) &&
+                    TryGetPropertyIgnoreCase(
+                        sectionsElement,
+                        "Section",
+                        out var nestedSection) &&
                     (nestedSection.ValueKind == JsonValueKind.Array ||
                      nestedSection.ValueKind == JsonValueKind.Object))
                 {
@@ -558,7 +832,10 @@ public class DocuWareDocumentService
                 }
             }
 
-            if (TryGetPropertyIgnoreCase(element, "Section", out var directSection) &&
+            if (TryGetPropertyIgnoreCase(
+                element,
+                "Section",
+                out var directSection) &&
                 (directSection.ValueKind == JsonValueKind.Array ||
                  directSection.ValueKind == JsonValueKind.Object))
             {
@@ -568,7 +845,9 @@ public class DocuWareDocumentService
 
             foreach (var property in element.EnumerateObject())
             {
-                if (TryFindSectionsCollection(property.Value, out sections))
+                if (TryFindSectionsCollection(
+                    property.Value,
+                    out sections))
                 {
                     return true;
                 }
@@ -587,7 +866,8 @@ public class DocuWareDocumentService
         {
             foreach (var section in sections.EnumerateArray())
             {
-                if (IsSectionElement(section) && SectionMatches(section, requestedSectionId))
+                if (IsSectionElement(section) &&
+                    SectionMatches(section, requestedSectionId))
                 {
                     return section;
                 }
@@ -598,14 +878,20 @@ public class DocuWareDocumentService
 
         if (sections.ValueKind == JsonValueKind.Object)
         {
-            if (IsSectionElement(sections) && SectionMatches(sections, requestedSectionId))
+            if (IsSectionElement(sections) &&
+                SectionMatches(sections, requestedSectionId))
             {
                 return sections;
             }
 
-            if (TryGetPropertyIgnoreCase(sections, "Section", out var nested))
+            if (TryGetPropertyIgnoreCase(
+                sections,
+                "Section",
+                out var nested))
             {
-                return FindMatchingSection(nested, requestedSectionId);
+                return FindMatchingSection(
+                    nested,
+                    requestedSectionId);
             }
         }
 
@@ -647,6 +933,7 @@ public class DocuWareDocumentService
     private string GetDocumentFieldsUrl(string documentId)
     {
         var (baseUrl, cabinetId) = GetUploadConfiguration();
+
         return $"{baseUrl}/FileCabinets/{Uri.EscapeDataString(cabinetId)}" +
                $"/Documents/{Uri.EscapeDataString(documentId)}/Fields";
     }
@@ -654,36 +941,59 @@ public class DocuWareDocumentService
     private string GetDocumentUrl(string documentId)
     {
         var (baseUrl, cabinetId) = GetUploadConfiguration();
+
         return $"{baseUrl}/FileCabinets/{Uri.EscapeDataString(cabinetId)}" +
                $"/Documents/{Uri.EscapeDataString(documentId)}";
     }
 
     private (string BaseUrl, string CabinetId) GetUploadConfiguration()
     {
-        var configuredBaseUrl = _configuration["DocuWare:BaseUrl"];
-        var cabinetId = _configuration["DocuWare:FileCabinetId"];
+        var configuredBaseUrl = _configuration["DocuWare:BaseUrl"]?.Trim();
+        var cabinetId = _configuration["DocuWare:FileCabinetId"]?.Trim();
 
         if (string.IsNullOrWhiteSpace(configuredBaseUrl) ||
             string.IsNullOrWhiteSpace(cabinetId))
         {
             throw new InvalidOperationException(
-                "DocuWare:BaseUrl or DocuWare:FileCabinetId is not configured.");
+                "DocuWare server or file cabinet configuration is missing.");
         }
 
-        if (!Uri.TryCreate(configuredBaseUrl, UriKind.Absolute, out var baseUri) ||
-            baseUri.Scheme != Uri.UriSchemeHttps)
+        if (configuredBaseUrl.Length > 2048 ||
+            cabinetId.Length > MaxCabinetIdLength ||
+            ContainsControlCharacters(configuredBaseUrl) ||
+            !IsSafeIdentifier(cabinetId, MaxCabinetIdLength))
         {
             throw new InvalidOperationException(
-                "DocuWare:BaseUrl must be a valid HTTPS URL.");
+                "The configured DocuWare server or file cabinet ID is invalid.");
         }
 
-        return (configuredBaseUrl.TrimEnd('/'), cabinetId);
+        if (!Uri.TryCreate(
+            configuredBaseUrl,
+            UriKind.Absolute,
+            out var baseUri) ||
+            !string.Equals(baseUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrWhiteSpace(baseUri.Host) ||
+            !string.IsNullOrEmpty(baseUri.UserInfo) ||
+            !string.IsNullOrEmpty(baseUri.Query) ||
+            !string.IsNullOrEmpty(baseUri.Fragment))
+        {
+            throw new InvalidOperationException(
+                "DocuWare:BaseUrl must be a valid HTTPS server URL without credentials, query parameters, or fragments.");
+        }
+
+        // Preserve a configured virtual-directory path, if present.
+        var normalizedBaseUrl = baseUri.GetLeftPart(UriPartial.Path).TrimEnd('/');
+        return (normalizedBaseUrl, cabinetId);
     }
 
     private string ResolveAndValidateDocuWareLink(string link)
     {
         var (baseUrl, _) = GetUploadConfiguration();
-        if (!Uri.TryCreate(baseUrl + "/", UriKind.Absolute, out var baseUri))
+
+        if (!Uri.TryCreate(
+            baseUrl + "/",
+            UriKind.Absolute,
+            out var baseUri))
         {
             throw new InvalidOperationException(
                 "The configured DocuWare base URL is invalid.");
@@ -695,16 +1005,14 @@ public class DocuWareDocumentService
                 "DocuWare returned an invalid relation URL.");
         }
 
-        // Never send the DocuWare bearer token to an unrelated host.
-        if (resolvedUri.Scheme != Uri.UriSchemeHttps ||
-            !string.Equals(
-                resolvedUri.Host,
-                baseUri.Host,
-                StringComparison.OrdinalIgnoreCase) ||
-            resolvedUri.Port != baseUri.Port)
+        if (!string.Equals(resolvedUri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+            !string.Equals(resolvedUri.Host, baseUri.Host, StringComparison.OrdinalIgnoreCase) ||
+            resolvedUri.Port != baseUri.Port ||
+            !string.IsNullOrEmpty(resolvedUri.UserInfo) ||
+            !string.IsNullOrEmpty(resolvedUri.Fragment))
         {
             throw new InvalidOperationException(
-                "DocuWare returned a relation URL outside the configured DocuWare host.");
+                "DocuWare returned a relation URL outside the configured DocuWare server.");
         }
 
         return resolvedUri.AbsoluteUri;
@@ -716,8 +1024,13 @@ public class DocuWareDocumentService
         string accessToken)
     {
         var request = new HttpRequestMessage(method, url);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+
+        request.Headers.Authorization =
+            new AuthenticationHeaderValue("Bearer", accessToken);
+
+        request.Headers.Accept.Add(
+            new MediaTypeWithQualityHeaderValue("application/json"));
+
         return request;
     }
 
@@ -737,8 +1050,7 @@ public class DocuWareDocumentService
         {
             throw new HttpRequestException(
                 $"Unable to {operation} in DocuWare. HTTP " +
-                $"{(int)response.StatusCode} ({response.StatusCode}). " +
-                $"Response: {Truncate(responseBody)}",
+                $"{(int)response.StatusCode} ({response.StatusCode}).",
                 null,
                 response.StatusCode);
         }
@@ -757,7 +1069,9 @@ public class DocuWareDocumentService
         {
             foreach (var property in element.EnumerateObject())
             {
-                if (property.Name.Equals(propertyName, StringComparison.OrdinalIgnoreCase))
+                if (property.Name.Equals(
+                    propertyName,
+                    StringComparison.OrdinalIgnoreCase))
                 {
                     value = property.Value;
                     return true;
@@ -775,9 +1089,13 @@ public class DocuWareDocumentService
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            if (TryGetPropertyIgnoreCase(element, propertyName, out var linkElement))
+            if (TryGetPropertyIgnoreCase(
+                element,
+                propertyName,
+                out var linkElement))
             {
                 var link = ReadLinkValue(linkElement);
+
                 if (!string.IsNullOrWhiteSpace(link))
                 {
                     return link;
@@ -786,7 +1104,10 @@ public class DocuWareDocumentService
 
             foreach (var property in element.EnumerateObject())
             {
-                var nestedLink = FindLinkProperty(property.Value, propertyName);
+                var nestedLink = FindLinkProperty(
+                    property.Value,
+                    propertyName);
+
                 if (!string.IsNullOrWhiteSpace(nestedLink))
                 {
                     return nestedLink;
@@ -797,7 +1118,10 @@ public class DocuWareDocumentService
         {
             foreach (var item in element.EnumerateArray())
             {
-                var nestedLink = FindLinkProperty(item, propertyName);
+                var nestedLink = FindLinkProperty(
+                    item,
+                    propertyName);
+
                 if (!string.IsNullOrWhiteSpace(nestedLink))
                 {
                     return nestedLink;
@@ -817,10 +1141,20 @@ public class DocuWareDocumentService
 
         if (linkElement.ValueKind == JsonValueKind.Object)
         {
-            string[] possibleLinkNames = { "href", "Href", "Uri", "Url" };
+            string[] possibleLinkNames =
+            {
+                "href",
+                "Href",
+                "Uri",
+                "Url"
+            };
+
             foreach (var name in possibleLinkNames)
             {
-                if (TryGetPropertyIgnoreCase(linkElement, name, out var value) &&
+                if (TryGetPropertyIgnoreCase(
+                    linkElement,
+                    name,
+                    out var value) &&
                     value.ValueKind == JsonValueKind.String)
                 {
                     return value.GetString();
@@ -870,41 +1204,145 @@ public class DocuWareDocumentService
     // VALIDATION AND FILE HELPERS
     // ======================================================
 
+    private static async Task<string> ReadBoundedResponseBodyAsync(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        var contentLength = response.Content.Headers.ContentLength;
+        if (contentLength.HasValue && contentLength.Value > MaxApiResponseBytes)
+        {
+            throw new InvalidDataException(
+                "The DocuWare API response exceeded the permitted size.");
+        }
+
+        await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var output = new MemoryStream();
+        var buffer = new byte[BufferSize];
+        var total = 0;
+        int read;
+
+        while ((read = await input.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)) > 0)
+        {
+            total += read;
+            if (total > MaxApiResponseBytes)
+            {
+                throw new InvalidDataException(
+                    "The DocuWare API response exceeded the permitted size.");
+            }
+
+            await output.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
+        }
+
+        return Encoding.UTF8.GetString(output.ToArray());
+    }
+
+    private static void TryDeleteFile(string path)
+    {
+        try
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+        catch
+        {
+            // Preserve the original exception if cleanup fails.
+        }
+    }
+
     private static void ValidateDocumentId(string documentId)
     {
-        if (string.IsNullOrWhiteSpace(documentId))
+        if (!IsSafeIdentifier(documentId, MaxDocumentIdLength))
         {
             throw new ArgumentException(
-                "A DocuWare document ID is required.",
+                "A valid DocuWare document ID is required.",
                 nameof(documentId));
+        }
+    }
+
+    private static void ValidateSectionId(string sectionId)
+    {
+        if (!IsSafeIdentifier(sectionId, MaxSectionIdLength))
+        {
+            throw new ArgumentException(
+                "A valid DocuWare section ID is required.",
+                nameof(sectionId));
         }
     }
 
     private static void ValidateAccessToken(string accessToken)
     {
-        if (string.IsNullOrWhiteSpace(accessToken))
+        if (string.IsNullOrWhiteSpace(accessToken) ||
+            accessToken.Length > MaxAccessTokenLength ||
+            accessToken.Any(char.IsWhiteSpace) ||
+            ContainsControlCharacters(accessToken))
         {
             throw new UnauthorizedAccessException(
-                "A DocuWare access token is required.");
+                "A valid DocuWare access token is required.");
         }
     }
 
-    private static void ValidatePdfStream(Stream pdfStream, string fileName)
+    private static bool IsSafeIdentifier(string? value, int maximumLength)
     {
-        if (pdfStream == null || !pdfStream.CanRead || !pdfStream.CanSeek)
+        if (string.IsNullOrWhiteSpace(value) ||
+            value.Length > maximumLength ||
+            ContainsControlCharacters(value))
+        {
+            return false;
+        }
+
+        return value.All(character =>
+            char.IsAsciiLetterOrDigit(character) ||
+            character == '-' ||
+            character == '_');
+    }
+
+    private static bool ContainsControlCharacters(string value)
+    {
+        return value.Any(char.IsControl);
+    }
+
+    private static string ValidateFileName(string fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName) ||
+            fileName.Length > 512 ||
+            ContainsControlCharacters(fileName))
+        {
+            throw new ArgumentException(
+                "A valid PDF filename is required.",
+                nameof(fileName));
+        }
+
+        var safeName = Path.GetFileName(fileName.Replace('\\', '/'));
+        if (string.IsNullOrWhiteSpace(safeName) ||
+            safeName.Length > MaxFileNameLength ||
+            safeName == "." || safeName == ".." ||
+            !safeName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase) ||
+            safeName.IndexOfAny(new[] { '<', '>', ':', '"', '/', '\\', '|', '?', '*' }) >= 0)
+        {
+            throw new ArgumentException(
+                "Only a valid PDF filename is supported.",
+                nameof(fileName));
+        }
+
+        return safeName;
+    }
+
+    private static void ValidatePdfStream(
+        Stream pdfStream,
+        string fileName)
+    {
+        if (pdfStream == null ||
+            !pdfStream.CanRead ||
+            !pdfStream.CanSeek)
         {
             throw new ArgumentException(
                 "A readable, seekable PDF stream is required.",
                 nameof(pdfStream));
         }
 
-        if (string.IsNullOrWhiteSpace(fileName) ||
-            !fileName.EndsWith(".pdf", StringComparison.OrdinalIgnoreCase))
-        {
-            throw new ArgumentException(
-                "Only PDF files are supported.",
-                nameof(fileName));
-        }
+        _ = ValidateFileName(fileName);
     }
 
     private static async Task<byte[]> ReadPdfBytesAsync(
@@ -913,31 +1351,83 @@ public class DocuWareDocumentService
         CancellationToken cancellationToken)
     {
         await using var memoryStream = new MemoryStream();
+
         var buffer = new byte[BufferSize];
         long totalBytes = 0;
         int bytesRead;
 
         while ((bytesRead = await stream.ReadAsync(
-            buffer.AsMemory(0, buffer.Length), cancellationToken)) > 0)
+            buffer.AsMemory(0, buffer.Length),
+            cancellationToken)) > 0)
         {
             totalBytes += bytesRead;
+
             if (totalBytes > maximumSize)
             {
                 throw new InvalidOperationException(
                     $"The PDF exceeds the maximum allowed size of {maximumSize / (1024 * 1024)} MB.");
             }
 
-            await memoryStream.WriteAsync(buffer.AsMemory(0, bytesRead), cancellationToken);
+            await memoryStream.WriteAsync(
+                buffer.AsMemory(0, bytesRead),
+                cancellationToken);
         }
 
         var bytes = memoryStream.ToArray();
+
         if (bytes.Length == 0)
         {
-            throw new InvalidDataException("The PDF file is empty.");
+            throw new InvalidDataException(
+                "The PDF file is empty.");
         }
 
         ValidatePdfHeader(bytes, bytes.Length);
+
         return bytes;
+    }
+
+    private static void ValidateIndexFields(
+        IReadOnlyDictionary<string, string> indexFields)
+    {
+        if (indexFields.Count == 0 || indexFields.Count > MaxIndexFieldCount)
+        {
+            throw new ArgumentException(
+                "A valid number of DocuWare index fields is required.",
+                nameof(indexFields));
+        }
+
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var field in indexFields)
+        {
+            if (string.IsNullOrWhiteSpace(field.Key) ||
+                field.Key.Length > MaxIndexFieldNameLength ||
+                !field.Key.All(character =>
+                    char.IsAsciiLetterOrDigit(character) || character == '_') ||
+                !names.Add(field.Key))
+            {
+                throw new ArgumentException(
+                    "A DocuWare index field name is invalid.",
+                    nameof(indexFields));
+            }
+
+            ValidateIndexFieldValue(field.Value);
+        }
+    }
+
+    private static void ValidateIndexFieldValue(string? value)
+    {
+        if (value is null)
+        {
+            return;
+        }
+
+        if (value.Length > MaxIndexFieldValueLength ||
+            ContainsControlCharacters(value))
+        {
+            throw new ArgumentException(
+                "A DocuWare index field value is invalid or too long.");
+        }
     }
 
     private static string NormalizeDocuWareDate(string value)
@@ -948,13 +1438,18 @@ public class DocuWareDocumentService
             DateTimeStyles.None,
             out var parsedDate))
         {
-            throw new ArgumentException($"'{value}' is not a valid DocuWare date.");
+            throw new ArgumentException(
+                "The supplied DocuWare date is invalid.");
         }
 
-        return parsedDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        return parsedDate.ToString(
+            "yyyy-MM-dd",
+            CultureInfo.InvariantCulture);
     }
 
-    private static void ValidatePdfHeader(byte[] bytes, int bytesRead)
+    private static void ValidatePdfHeader(
+        byte[] bytes,
+        int bytesRead)
     {
         if (bytesRead < 5 ||
             bytes[0] != 0x25 ||
@@ -963,30 +1458,21 @@ public class DocuWareDocumentService
             bytes[3] != 0x46 ||
             bytes[4] != 0x2D)
         {
-            throw new InvalidDataException("The document is not a valid PDF file.");
+            throw new InvalidDataException(
+                "The document is not a valid PDF file.");
         }
     }
 
-    private static void ValidateContentLength(HttpResponseMessage response)
+    private static void ValidateContentLength(
+        HttpResponseMessage response)
     {
         var length = response.Content.Headers.ContentLength;
+
         if (length.HasValue && length.Value > MaxFileSizeBytes)
         {
             throw new InvalidOperationException(
                 "The DocuWare document exceeds the 100 MB download limit.");
         }
-    }
-
-    private static string Truncate(string value, int maxLength = 4000)
-    {
-        if (string.IsNullOrEmpty(value))
-        {
-            return string.Empty;
-        }
-
-        return value.Length <= maxLength
-            ? value
-            : value[..maxLength] + "...";
     }
 
     // ======================================================
@@ -1001,16 +1487,26 @@ public class DocuWareDocumentService
                 "DocuWare returned an empty upload response.");
         }
 
-        using var json = JsonDocument.Parse(responseBody);
-        string[] possibleNames = { "Id", "DocumentId", "DWDOCID", "DocId" };
+        using var json = JsonDocument.Parse(responseBody, SafeJsonOptions);
 
-        if (TryExtractId(json.RootElement, possibleNames, out var id))
+        string[] possibleNames =
+        {
+            "Id",
+            "DocumentId",
+            "DWDOCID",
+            "DocId"
+        };
+
+        if (TryExtractId(
+            json.RootElement,
+            possibleNames,
+            out var id))
         {
             return id;
         }
 
         throw new InvalidOperationException(
-            "No document ID was found in the DocuWare upload response.");
+            "No valid document ID was found in the DocuWare upload response.");
     }
 
     private static bool TryExtractId(
@@ -1022,11 +1518,15 @@ public class DocuWareDocumentService
         {
             foreach (var name in names)
             {
-                if (TryGetPropertyIgnoreCase(element, name, out var value) &&
+                if (TryGetPropertyIgnoreCase(
+                    element,
+                    name,
+                    out var value) &&
                     value.ValueKind != JsonValueKind.Null)
                 {
                     id = value.ToString();
-                    if (!string.IsNullOrWhiteSpace(id))
+
+                    if (IsSafeIdentifier(id, MaxDocumentIdLength))
                     {
                         return true;
                     }
@@ -1035,7 +1535,10 @@ public class DocuWareDocumentService
 
             foreach (var property in element.EnumerateObject())
             {
-                if (TryExtractId(property.Value, names, out id))
+                if (TryExtractId(
+                    property.Value,
+                    names,
+                    out id))
                 {
                     return true;
                 }
@@ -1077,15 +1580,28 @@ public class DocuWareDocumentService
                 nameof(indexFields));
         }
 
+        ValidateIndexFields(indexFields);
+        var safeFileName = ValidateFileName(fileName);
         var (baseUrl, cabinetId) = GetUploadConfiguration();
         var originalPosition = pdfStream.Position;
 
         try
         {
+            _logger.LogInformation(
+                "DOCUWARE UPLOAD: Starting original document upload. FileName={FileName}; IndexFieldCount={FieldCount}; CabinetConfigured={CabinetConfigured}.",
+                safeFileName,
+                indexFields.Count,
+                !string.IsNullOrWhiteSpace(cabinetId));
+
             var fileBytes = await ReadPdfBytesAsync(
                 pdfStream,
                 MaxOriginalUploadSizeBytes,
                 cancellationToken);
+
+            _logger.LogWarning(
+                "DOCUWARE UPLOAD: PDF read successfully. FileName={FileName}; Size={Size}.",
+                safeFileName,
+                fileBytes.Length);
 
             var metadataFields = indexFields.Select(field =>
             {
@@ -1096,34 +1612,102 @@ public class DocuWareDocumentService
                 return new
                 {
                     FieldName = field.Key,
+
                     Item = isDate
                         ? NormalizeDocuWareDate(field.Value)
                         : field.Value,
-                    ItemElementName = isDate ? "Date" : "String"
+
+                    ItemElementName = isDate
+                        ? "Date"
+                        : "String"
                 };
             }).ToArray();
 
-            var metadataJson = JsonSerializer.Serialize(new { Fields = metadataFields });
+            var metadataJson = JsonSerializer.Serialize(
+                new { Fields = metadataFields });
+
+            _logger.LogInformation(
+                "DOCUWARE UPLOAD: Metadata prepared. Fields={FieldNames}.",
+                string.Join(", ", metadataFields.Select(field => field.FieldName)));
+
             var url =
                 $"{baseUrl}/FileCabinets/{Uri.EscapeDataString(cabinetId)}/Documents";
 
-            using var request = CreateRequest(HttpMethod.Post, url, accessToken);
+            using var request = CreateRequest(
+                HttpMethod.Post,
+                url,
+                accessToken);
+
             using var multipart = new MultipartFormDataContent();
 
             multipart.Add(
-                new StringContent(metadataJson, Encoding.UTF8, "application/json"),
+                new StringContent(
+                    metadataJson,
+                    Encoding.UTF8,
+                    "application/json"),
                 "document");
 
             var fileContent = new ByteArrayContent(fileBytes);
-            fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
-            multipart.Add(fileContent, "file[]", Path.GetFileName(fileName));
+
+            fileContent.Headers.ContentType =
+                new MediaTypeHeaderValue("application/pdf");
+
+            multipart.Add(
+                fileContent,
+                "file[]",
+                safeFileName);
+
             request.Content = multipart;
 
-            using var response = await _httpClient.SendAsync(request, cancellationToken);
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
-            HandleDocuWareResponse(response, body, "upload original document");
+            _logger.LogWarning(
+                "DOCUWARE UPLOAD: Sending POST request. Url={Url}; FileName={FileName}; Size={Size}; FieldCount={FieldCount}.",
+                url,
+                safeFileName,
+                fileBytes.Length,
+                metadataFields.Length);
 
-            return ExtractDocumentId(body);
+            using var response = await _httpClient.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken);
+
+            var body = await ReadBoundedResponseBodyAsync(
+                response,
+                cancellationToken);
+
+            HandleDocuWareResponse(
+                response,
+                body,
+                "upload original document");
+
+            _logger.LogWarning(
+                "DOCUWARE UPLOAD: DocuWare accepted the upload request. Extracting document ID.");
+
+            var documentId = ExtractDocumentId(body);
+
+            _logger.LogWarning(
+                "DOCUWARE UPLOAD SUCCEEDED: DocumentId={DocumentId}; FileName={FileName}.",
+                documentId,
+                Path.GetFileName(fileName));
+
+            return documentId;
+        }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(
+                "DOCUWARE UPLOAD: Upload cancelled. FileName={FileName}.",
+                Path.GetFileName(fileName));
+
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(
+                "DocuWare original document upload failed. ExceptionType={ExceptionType}.",
+                ex.GetType().Name);
+
+            throw;
         }
         finally
         {
@@ -1136,8 +1720,6 @@ public class DocuWareDocumentService
 
     // ======================================================
     // UPLOAD SIGNED PDF AS A NEW DOCUWARE DOCUMENT
-    // Retained for compatibility with existing calling code.
-    // This creates a new document; it does not replace one.
     // ======================================================
 
     public async Task<string> UploadSignedDocumentAsync(
@@ -1149,6 +1731,7 @@ public class DocuWareDocumentService
         ValidatePdfStream(pdfStream, fileName);
         ValidateAccessToken(accessToken);
 
+        var safeFileName = ValidateFileName(fileName);
         var (baseUrl, cabinetId) = GetUploadConfiguration();
         var originalPosition = pdfStream.Position;
 
@@ -1162,19 +1745,51 @@ public class DocuWareDocumentService
             var url =
                 $"{baseUrl}/FileCabinets/{Uri.EscapeDataString(cabinetId)}/Documents";
 
-            using var request = CreateRequest(HttpMethod.Post, url, accessToken);
+            using var request = CreateRequest(
+                HttpMethod.Post,
+                url,
+                accessToken);
+
             using var multipart = new MultipartFormDataContent();
 
             var fileContent = new ByteArrayContent(fileBytes);
-            fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
-            multipart.Add(fileContent, "file[]", Path.GetFileName(fileName));
+
+            fileContent.Headers.ContentType =
+                new MediaTypeHeaderValue("application/pdf");
+
+            multipart.Add(
+                fileContent,
+                "file[]",
+                safeFileName);
+
             request.Content = multipart;
 
-            using var response = await _httpClient.SendAsync(request, cancellationToken);
-            var body = await response.Content.ReadAsStringAsync(cancellationToken);
-            HandleDocuWareResponse(response, body, "upload signed document");
+            _logger.LogWarning(
+                "DOCUWARE SIGNED UPLOAD: Sending POST request. FileName={FileName}; Size={Size}.",
+                safeFileName,
+                fileBytes.Length);
 
-            return ExtractDocumentId(body);
+            using var response = await _httpClient.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken);
+
+            var body = await ReadBoundedResponseBodyAsync(
+                response,
+                cancellationToken);
+
+            HandleDocuWareResponse(
+                response,
+                body,
+                "upload signed document");
+
+            var documentId = ExtractDocumentId(body);
+
+            _logger.LogInformation(
+                "Successfully uploaded signed document to DocuWare. DocumentId={DocumentId}.",
+                documentId);
+
+            return documentId;
         }
         finally
         {
@@ -1185,14 +1800,13 @@ public class DocuWareDocumentService
         }
     }
 
-
     // ======================================================
     // DOCUWARE RECYCLE BIN OPERATIONS
     // ======================================================
+
     /// <summary>
     /// Moves an existing document into DocuWare's Trash Bin.
-    /// This is a soft delete; DocuWare retains the document for its
-    /// configured Trash Bin retention period (30 days for DocuWare Cloud).
+    /// This is a soft delete.
     /// </summary>
     public async Task<string> MoveDocumentToTrashBinAsync(
         string documentId,
@@ -1203,16 +1817,19 @@ public class DocuWareDocumentService
         ValidateDocumentId(documentId);
         ValidateAccessToken(accessToken);
 
-        if (string.IsNullOrWhiteSpace(fileCabinetId))
+        if (!IsSafeIdentifier(fileCabinetId, MaxCabinetIdLength))
         {
-            throw new ArgumentException("A DocuWare file cabinet ID is required.", nameof(fileCabinetId));
+            throw new ArgumentException(
+                "A valid DocuWare file cabinet ID is required.",
+                nameof(fileCabinetId));
         }
 
         var (baseUrl, configuredCabinetId) = GetUploadConfiguration();
 
-        // The service is configured for one cabinet. Refuse to delete a document
-        // if the workflow record points to another cabinet.
-        if (!string.Equals(configuredCabinetId, fileCabinetId, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(
+            configuredCabinetId,
+            fileCabinetId,
+            StringComparison.OrdinalIgnoreCase))
         {
             throw new InvalidOperationException(
                 "The workflow's File Cabinet ID does not match DocuWare:FileCabinetId.");
@@ -1222,22 +1839,31 @@ public class DocuWareDocumentService
             $"{baseUrl}/FileCabinets/{Uri.EscapeDataString(configuredCabinetId)}" +
             $"/Documents/{Uri.EscapeDataString(documentId)}";
 
-        using var request = new HttpRequestMessage(HttpMethod.Delete, url);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        using var request = new HttpRequestMessage(
+            HttpMethod.Delete,
+            url);
+
+        request.Headers.Authorization =
+            new AuthenticationHeaderValue("Bearer", accessToken);
+
+        request.Headers.Accept.Add(
+            new MediaTypeWithQualityHeaderValue("application/json"));
 
         using var response = await _httpClient.SendAsync(
             request,
-            HttpCompletionOption.ResponseContentRead,
+            HttpCompletionOption.ResponseHeadersRead,
             cancellationToken);
 
-        var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-        HandleDocuWareResponse(response, responseBody, "move document to the Trash Bin");
+        var responseBody =
+            await ReadBoundedResponseBodyAsync(response, cancellationToken);
 
-        // DocuWare's documented Trash Bin identifier format for a file cabinet
-        // is tr_{FileCabinetGuid}-{originalDocumentId}. The final hyphen separates
-        // the original document ID from the cabinet GUID.
-        var trashBinDocumentId = $"tr_{configuredCabinetId}-{documentId}";
+        HandleDocuWareResponse(
+            response,
+            responseBody,
+            "move document to the Trash Bin");
+
+        var trashBinDocumentId =
+            $"tr_{configuredCabinetId}-{documentId}";
 
         _logger.LogInformation(
             "Moved DocuWare document {DocumentId} from cabinet {FileCabinetId} to the Trash Bin as {TrashBinDocumentId}.",
@@ -1250,15 +1876,16 @@ public class DocuWareDocumentService
 
     /// <summary>
     /// Retrieves the current user's visible Trash Bin documents.
-    /// DocuWare applies its own permissions to this result.
     /// </summary>
-    public async Task<IReadOnlyList<DocuWareTrashBinDocument>> GetTrashBinDocumentsAsync(
-        string accessToken,
-        CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<DocuWareTrashBinDocument>>
+        GetTrashBinDocumentsAsync(
+            string accessToken,
+            CancellationToken cancellationToken = default)
     {
         ValidateAccessToken(accessToken);
 
         var (baseUrl, _) = GetUploadConfiguration();
+
         var url = $"{baseUrl}/TrashBin/Query";
 
         var query = new
@@ -1268,38 +1895,65 @@ public class DocuWareDocumentService
             CalculateTotalCount = true,
             SortOrder = new[]
             {
-                new { Field = "DELETEDATETIME", Direction = "Desc" }
+                new
+                {
+                    Field = "DELETEDATETIME",
+                    Direction = "Desc"
+                }
             }
         };
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, url);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            url);
+
+        request.Headers.Authorization =
+            new AuthenticationHeaderValue("Bearer", accessToken);
+
+        request.Headers.Accept.Add(
+            new MediaTypeWithQualityHeaderValue("application/json"));
+
         request.Content = new StringContent(
             JsonSerializer.Serialize(query),
             Encoding.UTF8,
             "application/json");
 
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
-        var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-        HandleDocuWareResponse(response, responseBody, "retrieve Trash Bin documents");
+        using var response = await _httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
 
-        using var json = JsonDocument.Parse(responseBody);
+        var responseBody =
+            await ReadBoundedResponseBodyAsync(response, cancellationToken);
+
+        HandleDocuWareResponse(
+            response,
+            responseBody,
+            "retrieve Trash Bin documents");
+
+        using var json = JsonDocument.Parse(responseBody, SafeJsonOptions);
+
         var root = json.RootElement;
 
         if (!TryFindArrayProperty(root, "Rows", out var rows))
         {
-            _logger.LogWarning("DocuWare Trash Bin query returned no Rows array.");
+            _logger.LogWarning(
+                "DocuWare Trash Bin query returned no Rows array.");
+
             return Array.Empty<DocuWareTrashBinDocument>();
         }
 
         var headers = new List<string>();
+
         if (TryFindArrayProperty(root, "Headers", out var headerArray))
         {
             foreach (var header in headerArray.EnumerateArray())
             {
                 headers.Add(
-                    TryGetPropertyIgnoreCase(header, "FieldName", out var fieldName)
+                    TryGetPropertyIgnoreCase(
+                        header,
+                        "FieldName",
+                        out var fieldName)
                         ? fieldName.ToString()
                         : string.Empty);
             }
@@ -1309,41 +1963,91 @@ public class DocuWareDocumentService
 
         foreach (var row in rows.EnumerateArray())
         {
-            var trashId = TryGetPropertyIgnoreCase(row, "Id", out var idElement)
-                ? idElement.ToString()
-                : string.Empty;
+            if (result.Count >= 100)
+            {
+                break;
+            }
 
-            if (string.IsNullOrWhiteSpace(trashId))
+            var trashId =
+                TryGetPropertyIgnoreCase(row, "Id", out var idElement)
+                    ? idElement.ToString()
+                    : string.Empty;
+
+            if (string.IsNullOrWhiteSpace(trashId) ||
+                trashId.Length > 512 ||
+                !trashId.StartsWith("tr_", StringComparison.OrdinalIgnoreCase) ||
+                !trashId.All(character =>
+                    char.IsAsciiLetterOrDigit(character) || character == '_' || character == '-'))
             {
                 continue;
             }
 
-            var fields = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+            var fields = new Dictionary<string, string?>(
+                StringComparer.OrdinalIgnoreCase);
 
-            if (TryGetPropertyIgnoreCase(row, "Items", out var items) &&
+            if (TryGetPropertyIgnoreCase(
+                row,
+                "Items",
+                out var items) &&
                 items.ValueKind == JsonValueKind.Array)
             {
                 var index = 0;
+
                 foreach (var item in items.EnumerateArray())
                 {
-                    if (index < headers.Count && !string.IsNullOrWhiteSpace(headers[index]))
+                    if (index < headers.Count &&
+                        !string.IsNullOrWhiteSpace(headers[index]))
                     {
-                        fields[headers[index]] = ReadTrashBinCell(item);
+                        fields[headers[index]] =
+                            ReadTrashBinCell(item);
                     }
+
                     index++;
                 }
             }
 
-            var name = FindField(fields, "DOCUMENTNAME", "NAME", "FILENAME")
+            var name = FindField(
+                fields,
+                "DOCUMENTNAME",
+                "NAME",
+                "FILENAME")
                 ?? "Deleted DocuWare document";
-            var deletedBy = FindField(fields, "USER", "DELETEDBY", "USERNAME", "DELETEDBYUSER");
-            var location = FindField(fields, "LOCATION", "FILECABINET", "DOCUMENTTRAY", "STORAGELOCATION");
-            var originalDocumentId = FindField(fields, "DWDOCID", "DOCUMENTID", "DOCID")
+
+            var deletedBy = FindField(
+                fields,
+                "USER",
+                "DELETEDBY",
+                "USERNAME",
+                "DELETEDBYUSER");
+
+            var location = FindField(
+                fields,
+                "LOCATION",
+                "FILECABINET",
+                "DOCUMENTTRAY",
+                "STORAGELOCATION");
+
+            var originalDocumentId = FindField(
+                fields,
+                "DWDOCID",
+                "DOCUMENTID",
+                "DOCID")
                 ?? ExtractOriginalDocumentId(trashId);
-            var deletedAtText = FindField(fields, "DELETEDATETIME", "DELETEDON", "DELETEDAT");
-            var remainingDaysText = FindField(fields, "REMAININGDAYS", "RETENTIONDAYS", "DAYSREMAINING");
+
+            var deletedAtText = FindField(
+                fields,
+                "DELETEDATETIME",
+                "DELETEDON",
+                "DELETEDAT");
+
+            var remainingDaysText = FindField(
+                fields,
+                "REMAININGDAYS",
+                "RETENTIONDAYS",
+                "DAYSREMAINING");
 
             DateTime? deletedAt = null;
+
             if (!string.IsNullOrWhiteSpace(deletedAtText) &&
                 DateTimeOffset.TryParse(
                     deletedAtText,
@@ -1355,7 +2059,12 @@ public class DocuWareDocumentService
             }
 
             int? remainingDays = null;
-            if (int.TryParse(remainingDaysText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedDays))
+
+            if (int.TryParse(
+                remainingDaysText,
+                NumberStyles.Integer,
+                CultureInfo.InvariantCulture,
+                out var parsedDays) && parsedDays >= 0)
             {
                 remainingDays = parsedDays;
             }
@@ -1373,10 +2082,16 @@ public class DocuWareDocumentService
             });
         }
 
+        _logger.LogInformation(
+            "Retrieved {Count} DocuWare Trash Bin documents.",
+            result.Count);
+
         return result;
     }
 
-    /// <summary>Restores one document from DocuWare's Trash Bin.</summary>
+    /// <summary>
+    /// Restores one document from DocuWare's Trash Bin.
+    /// </summary>
     public async Task RestoreFromTrashBinAsync(
         string trashBinDocumentId,
         string accessToken,
@@ -1390,7 +2105,9 @@ public class DocuWareDocumentService
             cancellationToken);
     }
 
-    /// <summary>Permanently deletes one document from DocuWare's Trash Bin.</summary>
+    /// <summary>
+    /// Permanently deletes one document from DocuWare's Trash Bin.
+    /// </summary>
     public async Task PermanentlyDeleteFromTrashBinAsync(
         string trashBinDocumentId,
         string accessToken,
@@ -1413,30 +2130,58 @@ public class DocuWareDocumentService
     {
         ValidateAccessToken(accessToken);
 
-        if (string.IsNullOrWhiteSpace(trashBinDocumentId) ||
-            !trashBinDocumentId.StartsWith("tr_", StringComparison.OrdinalIgnoreCase))
+        if (trashBinDocumentId.Length > 512 ||
+            !trashBinDocumentId.StartsWith("tr_", StringComparison.OrdinalIgnoreCase) ||
+            !trashBinDocumentId.All(character =>
+                char.IsAsciiLetterOrDigit(character) || character == '_' || character == '-'))
         {
             throw new ArgumentException(
                 "A valid DocuWare Trash Bin document ID is required.",
                 nameof(trashBinDocumentId));
         }
 
+        if (operation != "BatchRestore" && operation != "BatchDelete")
+        {
+            throw new InvalidOperationException(
+                "The requested Trash Bin operation is not supported.");
+        }
+
         var (baseUrl, _) = GetUploadConfiguration();
+
         var url = $"{baseUrl}/TrashBin/{operation}";
 
-        var payload = new { Id = new[] { trashBinDocumentId } };
+        var payload = new
+        {
+            Id = new[] { trashBinDocumentId }
+        };
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, url);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", accessToken);
-        request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            url);
+
+        request.Headers.Authorization =
+            new AuthenticationHeaderValue("Bearer", accessToken);
+
+        request.Headers.Accept.Add(
+            new MediaTypeWithQualityHeaderValue("application/json"));
+
         request.Content = new StringContent(
             JsonSerializer.Serialize(payload),
             Encoding.UTF8,
             "application/json");
 
-        using var response = await _httpClient.SendAsync(request, cancellationToken);
-        var responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-        HandleDocuWareResponse(response, responseBody, description);
+        using var response = await _httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
+
+        var responseBody =
+            await ReadBoundedResponseBodyAsync(response, cancellationToken);
+
+        HandleDocuWareResponse(
+            response,
+            responseBody,
+            description);
 
         _logger.LogInformation(
             "DocuWare operation {Operation} succeeded for Trash Bin document {TrashBinDocumentId}.",
@@ -1451,7 +2196,10 @@ public class DocuWareDocumentService
     {
         if (element.ValueKind == JsonValueKind.Object)
         {
-            if (TryGetPropertyIgnoreCase(element, propertyName, out var value) &&
+            if (TryGetPropertyIgnoreCase(
+                element,
+                propertyName,
+                out var value) &&
                 value.ValueKind == JsonValueKind.Array)
             {
                 array = value;
@@ -1460,7 +2208,10 @@ public class DocuWareDocumentService
 
             foreach (var property in element.EnumerateObject())
             {
-                if (TryFindArrayProperty(property.Value, propertyName, out array))
+                if (TryFindArrayProperty(
+                    property.Value,
+                    propertyName,
+                    out array))
                 {
                     return true;
                 }
@@ -1470,7 +2221,10 @@ public class DocuWareDocumentService
         {
             foreach (var item in element.EnumerateArray())
             {
-                if (TryFindArrayProperty(item, propertyName, out array))
+                if (TryFindArrayProperty(
+                    item,
+                    propertyName,
+                    out array))
                 {
                     return true;
                 }
@@ -1491,9 +2245,18 @@ public class DocuWareDocumentService
 
         if (element.ValueKind == JsonValueKind.Object)
         {
-            foreach (var propertyName in new[] { "Value", "Item", "DisplayValue", "Text" })
+            foreach (var propertyName in new[]
             {
-                if (TryGetPropertyIgnoreCase(element, propertyName, out var nested))
+                "Value",
+                "Item",
+                "DisplayValue",
+                "Text"
+            })
+            {
+                if (TryGetPropertyIgnoreCase(
+                    element,
+                    propertyName,
+                    out var nested))
                 {
                     return ReadTrashBinCell(nested);
                 }
@@ -1530,15 +2293,23 @@ public class DocuWareDocumentService
         return null;
     }
 
-    private static string? ExtractOriginalDocumentId(string trashBinDocumentId)
+    private static string? ExtractOriginalDocumentId(
+        string trashBinDocumentId)
     {
-        // DocuWare format: tr_{source-file-cabinet-guid}-{original-document-id}.
+        // DocuWare format:
+        // tr_{source-file-cabinet-guid}-{original-document-id}
+
         var separator = trashBinDocumentId.LastIndexOf('-');
-        if (separator < 0 || separator == trashBinDocumentId.Length - 1)
+
+        if (separator < 0 ||
+            separator == trashBinDocumentId.Length - 1)
         {
             return null;
         }
 
-        return trashBinDocumentId[(separator + 1)..];
+        var originalId = trashBinDocumentId[(separator + 1)..];
+        return IsSafeIdentifier(originalId, MaxDocumentIdLength)
+            ? originalId
+            : null;
     }
 }

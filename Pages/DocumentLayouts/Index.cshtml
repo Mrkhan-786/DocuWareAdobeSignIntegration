@@ -1,0 +1,221 @@
+﻿@page
+@model DocuWareAdobeSignIntegration.Pages.DocumentLayouts.IndexModel
+
+@{
+    ViewData["Title"] = "Document Layouts";
+}
+
+<div class="container-fluid py-4">
+
+    <div class="d-flex justify-content-between align-items-center mb-4">
+        <div>
+            <h2 class="mb-1">PDF Document Layouts</h2>
+            <p class="text-muted mb-0">
+                Create and manage reusable PDF field configurations.
+            </p>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(Model.SuccessMessage))
+    {
+        <div class="alert alert-success alert-dismissible fade show">
+            @Model.SuccessMessage
+            <button type="button"
+                    class="btn-close"
+                    data-bs-dismiss="alert"></button>
+        </div>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(Model.ErrorMessage))
+    {
+        <div class="alert alert-danger alert-dismissible fade show">
+            @Model.ErrorMessage
+            <button type="button"
+                    class="btn-close"
+                    data-bs-dismiss="alert"></button>
+        </div>
+    }
+
+    <!-- ============================================ -->
+    <!-- UPLOAD PDF TEMPLATE -->
+    <!-- ============================================ -->
+
+    <div class="card shadow-sm mb-4">
+
+        <div class="card-header bg-white">
+            <h5 class="mb-0">Upload PDF Template</h5>
+        </div>
+
+        <div class="card-body">
+
+            <form method="post"
+                  asp-page-handler="Upload"
+                  enctype="multipart/form-data">
+
+                @Html.AntiForgeryToken()
+
+                <div class="row align-items-end">
+
+                    <div class="col-md-8 mb-3">
+
+                        <label class="form-label fw-semibold"
+                               for="pdfFile">
+                            Select PDF template
+                        </label>
+
+                        <input type="file"
+                               id="pdfFile"
+                               name="pdfFile"
+                               class="form-control"
+                               accept=".pdf,application/pdf"
+                               required />
+
+                        <div class="form-text">
+                            Maximum file size: 25 MB.
+                            Only PDF files are accepted.
+                        </div>
+
+                    </div>
+
+                    <div class="col-md-4 mb-3">
+
+                        <button type="submit"
+                                class="btn btn-primary w-100">
+                            <i class="bi bi-upload me-2"></i>
+                            Upload and Configure
+                        </button>
+
+                    </div>
+
+                </div>
+
+            </form>
+
+        </div>
+
+    </div>
+
+    <!-- ============================================ -->
+    <!-- SAVED PDF LAYOUTS -->
+    <!-- ============================================ -->
+
+    <div class="card shadow-sm">
+
+        <div class="card-header bg-white d-flex justify-content-between align-items-center">
+
+            <h5 class="mb-0">Saved Document Layouts</h5>
+
+            <span class="badge bg-secondary">
+                @Model.Layouts.Count layouts
+            </span>
+
+        </div>
+
+        <div class="card-body">
+
+            @if (Model.Layouts.Count == 0)
+            {
+                <div class="text-center py-5">
+
+                    <i class="bi bi-file-earmark-pdf display-4 text-muted"></i>
+
+                    <h5 class="mt-3">No document layouts yet</h5>
+
+                    <p class="text-muted">
+                        Upload a PDF template to start configuring signature,
+                        initials, name and date fields.
+                    </p>
+
+                </div>
+            }
+            else
+            {
+                <div class="table-responsive">
+
+                    <table class="table table-hover align-middle">
+
+                        <thead>
+                            <tr>
+                                <th>Template</th>
+                                <th>Version</th>
+                                <th>Status</th>
+                                <th>Last Updated</th>
+                                <th class="text-end">Action</th>
+                            </tr>
+                        </thead>
+
+                        <tbody>
+
+                            @foreach (var layout in Model.Layouts)
+                            {
+                                <tr>
+
+                                    <td>
+                                        <div class="d-flex align-items-center">
+
+                                            <i class="bi bi-file-earmark-pdf text-danger fs-3 me-3"></i>
+
+                                            <div>
+                                                <div class="fw-semibold">
+                                                    @layout.TemplateName
+                                                </div>
+
+                                                <small class="text-muted">
+                                                    @layout.Id
+                                                </small>
+                                            </div>
+
+                                        </div>
+                                    </td>
+
+                                    <td>
+                                        v@layout.Version
+                                    </td>
+
+                                    <td>
+                                        @if (layout.IsActive)
+                                        {
+                                            <span class="badge bg-success">
+                                                Active
+                                            </span>
+                                        }
+                                        else
+                                        {
+                                            <span class="badge bg-secondary">
+                                                Inactive
+                                            </span>
+                                        }
+                                    </td>
+
+                                    <td>
+                                        @layout.UpdatedAtUtc.ToLocalTime().ToString("dd MMM yyyy HH:mm")
+                                    </td>
+
+                                    <td class="text-end">
+
+                                        <a asp-page="/DocumentLayouts/Designer"
+                                           asp-route-id="@layout.Id"
+                                           class="btn btn-outline-primary btn-sm">
+
+                                            <i class="bi bi-pencil-square me-1"></i>
+                                            Open Designer
+
+                                        </a>
+
+                                    </td>
+
+                                </tr>
+                            }
+
+                        </tbody>
+
+                    </table>
+
+                </div>
+            }
+
+        </div>
+
+    </div>
+
+</div>

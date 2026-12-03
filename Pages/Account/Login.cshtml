@@ -10,13 +10,19 @@
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#0b0c12" />
+    <meta name="theme-color" content="#2f2f3a" />
 
     <title>@ViewData["Title"]</title>
 
     <link rel="icon" type="image/svg+xml" href="~/images/docuware-sign-mark.svg" />
+
     <link rel="stylesheet"
           href="/css/auth.css"
+          asp-append-version="true" />
+
+    <!-- Airwork theme (must load AFTER auth.css so it can override it) -->
+    <link rel="stylesheet"
+          href="/css/airwork-theme.css"
           asp-append-version="true" />
 </head>
 
@@ -24,7 +30,7 @@
 
     <main class="auth-shell">
 
-        <!-- Left branding panel (no photo: glow + grid, same as the site theme) -->
+        <!-- Left branding panel (tilted dark panel with glowing line) -->
         <section class="auth-brand-panel" aria-label="DocuWare Sign">
 
             <div class="brand-content">
@@ -136,6 +142,9 @@
         </section>
 
     </main>
+
+    <!-- Mouse parallax for the tilted login panels (optional) -->
+    <script src="~/js/auth-tilt.js" asp-append-version="true"></script>
 
 </body>
 </html>

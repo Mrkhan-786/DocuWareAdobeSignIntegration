@@ -1,26 +1,32 @@
 ﻿
 using System.Collections.Concurrent;
+using System.Collections.Generic;
 
 namespace DocuWareAdobeSignIntegration.Services;
 
 public sealed class AdobeUserTokenService
 {
+    private const int MaxUserIdLength = 450;
+    private static readonly TimeSpan TokenRefreshBuffer =
+        TimeSpan.FromMinutes(5);
+
     private readonly AdobeTokenStore _store;
     private readonly AdobeAuthService _authService;
     private readonly ILogger<AdobeUserTokenService> _logger;
 
-    // Prevent simultaneous refresh requests for the same employee.
-    private static readonly ConcurrentDictionary<string, SemaphoreSlim>
-        RefreshLocks = new();
+    // These locks coordinate requests within this application process.
+    // Entries are removed when no request is using or waiting for them.
+    private static readonly ConcurrentDictionary<string, RefreshLockEntry>
+        RefreshLocks = new(StringComparer.Ordinal);
 
     public AdobeUserTokenService(
         AdobeTokenStore store,
         AdobeAuthService authService,
         ILogger<AdobeUserTokenService> logger)
     {
-        _store = store;
-        _authService = authService;
-        _logger = logger;
+        _store = store ?? throw new ArgumentNullException(nameof(store));
+        _authService = authService ?? throw new ArgumentNullException(nameof(authService));
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
     // ======================================================
@@ -31,12 +37,7 @@ public sealed class AdobeUserTokenService
         string userId,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(userId))
-        {
-            throw new ArgumentException(
-                "User ID is required.",
-                nameof(userId));
-        }
+        ValidateUserId(userId);
 
         var token = await _store.GetAsync(
             userId,
@@ -49,26 +50,25 @@ public sealed class AdobeUserTokenService
                 "Please connect Adobe Sign first.");
         }
 
-        // Return the existing token if it is still valid.
-        if (token.AccessTokenExpiresUtc >
-            DateTime.UtcNow.AddMinutes(5))
+        if (IsTokenValid(token))
         {
             return token;
         }
 
         // ==================================================
-        // Acquire Per-Employee Refresh Lock
+        // Acquire Per-User Refresh Lock
         // ==================================================
 
-        var refreshLock = RefreshLocks.GetOrAdd(
-            userId,
-            _ => new SemaphoreSlim(1, 1));
-
-        await refreshLock.WaitAsync(cancellationToken);
+        var lockEntry = AcquireRefreshLock(userId);
+        var lockAcquired = false;
 
         try
         {
-            // Another request may already have refreshed the token.
+            await lockEntry.Semaphore.WaitAsync(cancellationToken);
+            lockAcquired = true;
+
+            // Another request may have refreshed the token while
+            // this request was waiting for the lock.
             token = await _store.GetAsync(
                 userId,
                 cancellationToken);
@@ -79,8 +79,7 @@ public sealed class AdobeUserTokenService
                     "The Adobe Sign connection could not be retrieved.");
             }
 
-            if (token.AccessTokenExpiresUtc >
-                DateTime.UtcNow.AddMinutes(5))
+            if (IsTokenValid(token))
             {
                 return token;
             }
@@ -90,16 +89,15 @@ public sealed class AdobeUserTokenService
             // ==================================================
 
             _logger.LogInformation(
-                "Refreshing Adobe Sign access token for employee {UserId}.",
-                userId);
+                "Refreshing an Adobe Sign access token.");
 
             var refreshed = await _authService.RefreshTokenAsync(
                 token.RefreshToken,
                 token.ApiAccessPoint,
                 cancellationToken);
 
-            if (refreshed == null
-                || string.IsNullOrWhiteSpace(refreshed.AccessToken))
+            if (refreshed == null ||
+                string.IsNullOrWhiteSpace(refreshed.AccessToken))
             {
                 throw new InvalidOperationException(
                     "Adobe Sign returned an invalid refreshed access token.");
@@ -129,9 +127,14 @@ public sealed class AdobeUserTokenService
                     "Unable to retrieve the refreshed Adobe Sign connection.");
             }
 
+            if (!IsTokenValid(token))
+            {
+                throw new InvalidOperationException(
+                    "Adobe Sign returned a token that is not valid for use.");
+            }
+
             _logger.LogInformation(
-                "Adobe Sign access token refreshed successfully for employee {UserId}.",
-                userId);
+                "Adobe Sign access token refreshed successfully.");
 
             return token;
         }
@@ -139,18 +142,107 @@ public sealed class AdobeUserTokenService
         {
             throw;
         }
-        catch (Exception ex)
+        catch (Exception)
         {
+            // Do not log exception details here. Authentication
+            // exceptions can contain provider response data.
             _logger.LogError(
-                ex,
-                "Adobe Sign token refresh failed for employee {UserId}.",
-                userId);
+                "Adobe Sign token refresh failed.");
 
             throw;
         }
         finally
         {
-            refreshLock.Release();
+            if (lockAcquired)
+            {
+                lockEntry.Semaphore.Release();
+            }
+
+            ReleaseRefreshLock(userId, lockEntry);
         }
+    }
+
+    // ======================================================
+    // Token Validation
+    // ======================================================
+
+    private static bool IsTokenValid(AdobeStoredToken token)
+    {
+        return token.AccessTokenExpiresUtc >
+               DateTime.UtcNow.Add(TokenRefreshBuffer);
+    }
+
+    private static void ValidateUserId(string userId)
+    {
+        if (string.IsNullOrWhiteSpace(userId) ||
+            userId.Length > MaxUserIdLength ||
+            userId.Any(char.IsControl))
+        {
+            throw new ArgumentException(
+                "A valid user ID is required.",
+                nameof(userId));
+        }
+    }
+
+    // ======================================================
+    // Refresh Lock Management
+    // ======================================================
+
+    private static RefreshLockEntry AcquireRefreshLock(string userId)
+    {
+        while (true)
+        {
+            var entry = RefreshLocks.GetOrAdd(
+                userId,
+                static _ => new RefreshLockEntry());
+
+            // Register this request as a user of the entry.
+            Interlocked.Increment(ref entry.ReferenceCount);
+
+            // Confirm that the entry is still the current dictionary
+            // entry. It may have been removed just before incrementing.
+            if (RefreshLocks.TryGetValue(userId, out var current) &&
+                ReferenceEquals(entry, current))
+            {
+                return entry;
+            }
+
+            ReleaseRefreshLock(userId, entry);
+        }
+    }
+
+    private static void ReleaseRefreshLock(
+        string userId,
+        RefreshLockEntry entry)
+    {
+        var remaining = Interlocked.Decrement(
+            ref entry.ReferenceCount);
+
+        if (remaining < 0)
+        {
+            throw new InvalidOperationException(
+                "Adobe Sign refresh lock reference count became invalid.");
+        }
+
+        if (remaining == 0)
+        {
+            // Remove only if this exact entry is still registered.
+            // This avoids removing a newer lock created for the same user.
+            var collection =
+                (ICollection<KeyValuePair<string, RefreshLockEntry>>)
+                RefreshLocks;
+
+            collection.Remove(
+                new KeyValuePair<string, RefreshLockEntry>(
+                    userId,
+                    entry));
+        }
+    }
+
+    private sealed class RefreshLockEntry
+    {
+        public SemaphoreSlim Semaphore { get; } = new(1, 1);
+
+        public int ReferenceCount;
     }
 }

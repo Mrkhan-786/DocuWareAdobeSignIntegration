@@ -1,0 +1,450 @@
+﻿@import url('https://fonts.googleapis.com/css2?family=Urbanist:wght@300;400;500;600;700&display=swap');
+
+/* =====================================================================
+   AIRWORK-STYLE THEME
+   Load AFTER site.css (app) and AFTER the auth stylesheet (login).
+   Charcoal panels floating on a grey-violet stage, one electric-blue glow.
+   ===================================================================== */
+
+:root {
+    --bg: #2f2f3a;
+    --canvas: #2f2f3a;
+    --panel: #25252d;
+    --panel-2: #1d1d24;
+    --raise: #2e2e38;
+    --ink: #f4f4f8;
+    --muted: #8a8a9a;
+    --soft: #a6a6b6;
+    --line: rgba(255,255,255,.06);
+    --glass: rgba(255,255,255,.035);
+    --glass2: rgba(255,255,255,.07);
+    --blue: #3b86ff;
+    --ax: #2f7bff;
+    --ax-soft: rgba(47,123,255,.14);
+    --ax-glow: 0 0 22px rgba(47,123,255,.55);
+    --grad: linear-gradient(135deg, #2f7bff, #1f5fe0);
+    --c-violet: #7d86ff;
+    --bs-body-bg: var(--bg);
+    --bs-secondary-bg: rgba(255,255,255,.07);
+}
+
+body,
+body.auth-page,
+.form-control, .form-select, .btn, button, input {
+    font-family: Urbanist, Inter, "Segoe UI", Arial, sans-serif;
+}
+
+    /* ---------- Stage: grey-violet backdrop, ring + dot decoration ---------- */
+
+    body,
+    body.auth-page {
+        background: radial-gradient(900px 600px at 85% -10%, rgba(255,255,255,.09), transparent 60%), linear-gradient(160deg, #6b6a7a 0%, #4a4a58 38%, #2f2f3a 100%) fixed;
+        letter-spacing: .01em;
+    }
+
+        body::before,
+        body.auth-page::before {
+            /* big pale ring, top right */
+            width: 360px;
+            height: 360px;
+            top: -120px;
+            right: -110px;
+            left: auto;
+            bottom: auto;
+            background: transparent;
+            border: 48px solid rgba(255,255,255,.16);
+            border-radius: 50%;
+            filter: none;
+            opacity: 1;
+            animation: none;
+        }
+
+        body::after,
+        body.auth-page::after {
+            /* dot grid, bottom left */
+            width: 220px;
+            height: 150px;
+            left: 4vw;
+            bottom: 3vh;
+            right: auto;
+            top: auto;
+            background-image: radial-gradient(rgba(255,255,255,.28) 2px, transparent 2.5px);
+            background-size: 22px 22px;
+            border-radius: 0;
+            filter: none;
+            opacity: .8;
+            animation: none;
+        }
+
+/* ---------- App shell: dark rounded panels on the stage ---------- */
+
+.app-shell {
+    gap: 22px;
+    padding: 24px;
+}
+
+.sidebar,
+.main-panel {
+    border-radius: 30px;
+    border: 1px solid rgba(255,255,255,.05);
+    box-shadow: 0 40px 80px rgba(0,0,0,.38), inset 0 1px 0 rgba(255,255,255,.04);
+}
+
+.sidebar {
+    background: linear-gradient(170deg, #1f1f26, #18181e);
+    height: calc(100vh - 48px);
+    top: 24px;
+}
+
+.main-panel {
+    background: linear-gradient(160deg, #2a2a33 0%, #22222a 55%, #1c1c23 100%);
+    min-height: calc(100vh - 48px);
+}
+
+.topbar {
+    border-bottom-color: var(--line);
+}
+
+    .topbar h1 {
+        font-weight: 500;
+        letter-spacing: -.01em;
+    }
+
+.brand-mark,
+.brand b,
+.brand-name b {
+    background: linear-gradient(135deg, #8fb8ff, #2f7bff);
+    -webkit-background-clip: text;
+    background-clip: text;
+}
+
+.brand {
+    font-weight: 500;
+}
+
+.workspace {
+    background: rgba(255,255,255,.03);
+    border-radius: 16px;
+}
+
+/* ---------- Sidebar navigation: quiet labels, blue marker ---------- */
+
+.side-nav a,
+.sidebar-bottom a {
+    color: #8d8d9d;
+    font-weight: 500;
+}
+
+    .side-nav a:hover,
+    .sidebar-bottom a:hover {
+        background: rgba(255,255,255,.05);
+        color: #fff;
+    }
+
+    .side-nav a.active {
+        background: linear-gradient(90deg, rgba(47,123,255,.16), rgba(47,123,255,0));
+        border-color: transparent;
+        border-left: 3px solid var(--ax);
+        color: #fff;
+        box-shadow: none;
+    }
+
+        .side-nav a.active i {
+            color: #6fa3ff;
+            filter: drop-shadow(0 0 8px rgba(47,123,255,.9));
+        }
+
+.section-heading h2 {
+    border-left-color: var(--ax);
+    font-weight: 500;
+}
+
+/* ---------- Primary actions: glowing blue; secondary: raised charcoal ---------- */
+
+.side-action,
+.primary-button,
+.btn-primary,
+.btn-primary:hover,
+.status-filter.active {
+    background: var(--grad) !important;
+    border-color: transparent !important;
+    color: #fff !important;
+    box-shadow: var(--ax-glow), inset 0 1px 0 rgba(255,255,255,.22);
+}
+
+.docuware-shortcut,
+.secondary-button,
+.btn-outline-secondary,
+.btn-secondary,
+.btn-light,
+.status-filter {
+    background: linear-gradient(180deg, #34343f, #2a2a33);
+    border: 1px solid rgba(255,255,255,.07);
+    color: #d6d6e0;
+    box-shadow: 0 8px 18px rgba(0,0,0,.28);
+}
+
+    .docuware-shortcut:hover,
+    .secondary-button:hover,
+    .status-filter:hover {
+        background: linear-gradient(180deg, #3b3b47, #2f2f39);
+        border-color: rgba(47,123,255,.45);
+        color: #fff;
+    }
+
+.btn-outline-primary,
+.tracking-action {
+    color: #8fb8ff;
+    border-color: rgba(47,123,255,.45);
+    background: rgba(47,123,255,.08);
+}
+
+    .btn-outline-primary:hover,
+    .tracking-action:hover {
+        background: rgba(47,123,255,.22);
+        border-color: var(--ax);
+        color: #fff;
+    }
+
+/* ---------- Cards and panels ---------- */
+
+.stat-card,
+.docuware-card,
+.content-panel,
+.card,
+.document-tracking-table-wrapper,
+.auth-card {
+    background: linear-gradient(150deg, #2e2e38 0%, #25252d 100%);
+    border: 1px solid rgba(255,255,255,.05);
+    border-radius: 22px;
+    box-shadow: 0 24px 50px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.045);
+}
+
+    .docuware-card:hover,
+    .card:hover,
+    .content-panel:hover {
+        border-color: rgba(47,123,255,.4);
+    }
+
+.stat-card {
+    border-top-width: 2px;
+}
+
+    .stat-card strong {
+        font-weight: 500;
+    }
+
+.document-tracking-table thead th,
+.documents-table thead th {
+    background: rgba(255,255,255,.03);
+    color: #8a8a9a;
+}
+
+.document-tracking-table tbody tr:hover {
+    background: rgba(255,255,255,.035);
+}
+
+.document-reference-value {
+    color: #8fb8ff !important;
+}
+
+.reference-copy-btn:hover {
+    background: var(--ax-soft);
+    border-color: rgba(47,123,255,.55);
+}
+
+.category-filter.folder:hover {
+    background: rgba(255,255,255,.05);
+}
+
+.category-filter.folder.active {
+    background: linear-gradient(145deg, rgba(47,123,255,.16), rgba(47,123,255,.04));
+    border-color: rgba(47,123,255,.5);
+}
+
+.empty-state i,
+.empty-placeholder i {
+    color: #8fb8ff;
+    background: linear-gradient(145deg, rgba(47,123,255,.2), rgba(47,123,255,.05));
+}
+
+/* ---------- Forms ---------- */
+
+.form-control,
+.form-select,
+.search-box {
+    background: #1b1b22;
+    border: 1px solid rgba(255,255,255,.06);
+    border-radius: 14px;
+}
+
+    .form-control:focus,
+    .form-select:focus,
+    .search-box:focus-within {
+        background: #1b1b22;
+        border-color: rgba(47,123,255,.7);
+        box-shadow: 0 0 0 3px rgba(47,123,255,.18), 0 0 18px rgba(47,123,255,.25);
+    }
+
+.form-check-input:checked {
+    background-color: var(--ax);
+    border-color: var(--ax);
+}
+
+.page-item.active .page-link {
+    background: rgba(47,123,255,.3);
+    border-color: rgba(47,123,255,.6);
+}
+
+.text-primary {
+    color: #8fb8ff !important;
+}
+
+.modal-content, .dropdown-menu, .popover {
+    background: #25252d;
+    border-radius: 22px;
+}
+
+.primary-button:focus-visible, .secondary-button:focus-visible,
+.docuware-shortcut:focus-visible, .category-filter:focus-visible,
+.status-filter:focus-visible, .side-nav a:focus-visible,
+.btn:focus-visible, .reference-copy-btn:focus-visible,
+.tracking-action:focus-visible {
+    outline-color: #6fa3ff;
+}
+
+.document-tracking-table-wrapper {
+    scrollbar-color: rgba(47,123,255,.5) rgba(255,255,255,.04);
+}
+
+    .document-tracking-table-wrapper::-webkit-scrollbar-thumb {
+        background: rgba(47,123,255,.45);
+    }
+
+/* =====================================================================
+   LOGIN PAGE: tilted floating panels, glowing blue line, 3D depth
+   (works with the existing markup; auth-tilt.js adds the mouse parallax)
+   ===================================================================== */
+
+body.auth-page .auth-shell {
+    perspective: 2200px;
+    transform-style: preserve-3d;
+    align-items: center;
+    gap: 56px;
+    padding: 56px clamp(24px, 6vw, 96px);
+    background: none;
+    overflow: visible;
+}
+
+/* Left: big dark tilted panel */
+.auth-brand-panel {
+    min-height: min(78vh, 720px);
+    border-radius: 38px;
+    background: linear-gradient(160deg, #2d2d37 0%, #1d1d24 60%, #17171d 100%);
+    border: 1px solid rgba(255,255,255,.06);
+    box-shadow: 0 70px 110px rgba(0,0,0,.55), inset 0 1px 0 rgba(255,255,255,.05);
+    transform-origin: 100% 50%;
+    transform: rotateY(calc(14deg + var(--mx, 0) * 5deg)) rotateX(calc(5deg - var(--my, 0) * 4deg)) rotateZ(-2deg);
+    transition: transform .25s ease-out;
+    overflow: hidden;
+}
+
+    .auth-brand-panel::before {
+        opacity: .45;
+    }
+
+    /* the glowing electric line */
+    .auth-brand-panel::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        z-index: 0;
+        pointer-events: none;
+        background: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 600 720' preserveAspectRatio='xMidYMid slice'><defs><filter id='g' x='-50%25' y='-50%25' width='200%25' height='200%25'><feGaussianBlur stdDeviation='7' result='b'/><feMerge><feMergeNode in='b'/><feMergeNode in='b'/><feMergeNode in='SourceGraphic'/></feMerge></filter></defs><path d='M110 690 C140 560 290 660 320 500 S330 330 420 320 S520 200 500 40' fill='none' stroke='%232f7bff' stroke-width='8' opacity='.55' filter='url(%23g)'/><path d='M110 690 C140 560 290 660 320 500 S330 330 420 320 S520 200 500 40' fill='none' stroke='%23d6e6ff' stroke-width='2.5' filter='url(%23g)'/></svg>") center / cover no-repeat;
+        animation: glow-pulse 4.5s ease-in-out infinite alternate;
+    }
+
+@keyframes glow-pulse {
+    from {
+        opacity: .72;
+    }
+
+    to {
+        opacity: 1;
+    }
+}
+
+.brand-welcome,
+.brand-copy h1 {
+    font-weight: 500;
+}
+
+.brand-copy h1 {
+    font-size: 28px;
+}
+
+.brand-logo {
+    box-shadow: 0 0 28px rgba(47,123,255,.5);
+}
+
+.brand-points li {
+    background: rgba(255,255,255,.04);
+}
+
+    .brand-points li span {
+        color: #6fa3ff;
+    }
+
+/* Right: card floats forward of the stage */
+.auth-main {
+    padding: 0;
+    justify-content: center;
+}
+
+.auth-card {
+    max-width: 460px;
+    border-radius: 30px;
+    background: linear-gradient(155deg, #2f2f3a, #1f1f26);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    transform-origin: 0 50%;
+    transform: translateZ(60px) rotateY(calc(-9deg + var(--mx, 0) * 4deg)) rotateX(calc(3deg - var(--my, 0) * 3deg));
+    transition: transform .25s ease-out;
+    box-shadow: 0 60px 100px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.04), inset 0 1px 0 rgba(255,255,255,.06);
+}
+
+.auth-heading h2 {
+    font-weight: 500;
+}
+
+.secure-icon {
+    background: rgba(47,123,255,.18);
+    color: #6fa3ff;
+}
+
+.page-footer {
+    color: #a6a6b6;
+}
+
+@media (max-width: 900px) {
+    body.auth-page .auth-shell {
+        padding: 32px 18px;
+        perspective: none;
+    }
+
+    .auth-card {
+        transform: none;
+    }
+
+    body::before, body.auth-page::before {
+        width: 220px;
+        height: 220px;
+        border-width: 30px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .auth-brand-panel, .auth-card {
+        transform: none !important;
+    }
+}

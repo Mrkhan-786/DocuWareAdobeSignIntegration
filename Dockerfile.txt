@@ -1,16 +1,48 @@
-﻿FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
+﻿# ======================================================
+# BUILD STAGE
+# ======================================================
+
+FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 
 WORKDIR /src
 
 COPY . .
 
-RUN dotnet publish -c Release -o /app/publish
+# Find and publish the application project.
+RUN project="$(find . -name 'DocuWareAdobeSignIntegration.csproj' \
+    -not -path '*/obj/*' -print -quit)" \
+    && test -n "$project" \
+    && dotnet publish "$project" \
+        -c Release \
+        -o /app/publish \
+        /p:UseAppHost=false
+
+# ======================================================
+# RUNTIME STAGE
+# ======================================================
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0
 
 WORKDIR /app
 
+# Install document conversion software and fonts.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        libreoffice-writer \
+        libreoffice-calc \
+        libreoffice-impress \
+        fonts-liberation \
+        fonts-dejavu-core \
+        fonts-crosextra-carlito \
+        fonts-crosextra-caladea \
+        img2pdf \
+    && rm -rf /var/lib/apt/lists/*
+
+# Copy the published application.
 COPY --from=build /app/publish .
+
+# Configure the ASP.NET Core listening address for Render.
+ENV ASPNETCORE_URLS=http://0.0.0.0:10000
 
 EXPOSE 10000
 

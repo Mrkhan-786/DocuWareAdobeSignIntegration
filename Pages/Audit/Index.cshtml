@@ -1,6 +1,205 @@
 @page
+@model DocuWareAdobeSignIntegration.Pages.Audit.IndexModel
+@using System.Globalization
 @{
     ViewData["Title"] = "Audit Trail";
 }
-<div class="page-intro"><div><h2>Audit trail</h2><p>Review the history of signing activity and document lifecycle events.</p></div></div>
-<div class="content-panel"><div class="notice"><i class="bi bi-journal-text"></i><div><b>Audit events</b><p>Events will include the initiating user, document reference, signer, Adobe agreement ID, status changes, timestamps and DocuWare archival result.</p></div></div></div>
+
+<div class="page-intro">
+    <div>
+        <h2>Audit trail</h2>
+        <p>A chronological record of signature and document lifecycle activity.</p>
+    </div>
+</div>
+
+<div class="row g-3 mb-4">
+    <div class="col-6 col-xl-3">
+        <div class="content-panel h-100">
+            <div class="text-muted small">Total events</div>
+            <div class="fs-3 fw-semibold">@Model.TotalEvents</div>
+        </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+        <div class="content-panel h-100">
+            <div class="text-muted small">Signing activity</div>
+            <div class="fs-3 fw-semibold">@Model.AgreementEvents</div>
+        </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+        <div class="content-panel h-100">
+            <div class="text-muted small">Archive activity</div>
+            <div class="fs-3 fw-semibold">@Model.ArchiveEvents</div>
+        </div>
+    </div>
+
+    <div class="col-6 col-xl-3">
+        <div class="content-panel h-100">
+            <div class="text-muted small">Failures</div>
+            <div class="fs-3 fw-semibold">@Model.FailureEvents</div>
+        </div>
+    </div>
+</div>
+
+<div class="content-panel">
+    <form method="get" class="row g-2 align-items-end mb-3">
+        <div class="col-md-6">
+            <label class="form-label" for="auditSearch">Search audit events</label>
+            <input id="auditSearch"
+                   name="Search"
+                   value="@Model.Search"
+                   class="form-control"
+                   placeholder="File name, agreement ID, document ID, signer or actor" />
+        </div>
+
+        <div class="col-md-4">
+            <label class="form-label" for="eventType">Event type</label>
+            <select id="eventType" name="EventType" class="form-select">
+                <option value="">All events</option>
+
+                @foreach (var type in Model.AvailableEventTypes)
+                {
+                    <option value="@type" selected="@(Model.EventType == type)">
+                        @type
+                    </option>
+                }
+            </select>
+        </div>
+
+        <div class="col-md-2 d-flex gap-2">
+            <button type="submit" class="btn btn-primary flex-fill">
+                Filter
+            </button>
+
+            <a asp-page="/Audit/Index" class="btn btn-outline-secondary">
+                Clear
+            </a>
+        </div>
+    </form>
+
+    @if (Model.IsLimited)
+    {
+        <div class="alert alert-info py-2">
+            Showing the latest 250 matching events. Refine your search to narrow the results.
+        </div>
+    }
+
+    @if (Model.Events.Count == 0)
+    {
+        <div class="notice">
+            <i class="bi bi-journal-text"></i>
+
+            <div>
+                <b>No audit events found</b>
+
+                <p class="mb-0">
+                    Events will appear here as signing requests,
+                    Adobe notifications and DocuWare archive operations are recorded.
+                </p>
+            </div>
+        </div>
+    }
+    else
+    {
+        <div class="table-responsive">
+            <table class="table table-hover align-middle">
+                <thead>
+                    <tr>
+                        <th scope="col">Date / time (local)</th>
+                        <th scope="col">Event</th>
+                        <th scope="col">Document</th>
+                        <th scope="col">Actor</th>
+                        <th scope="col">Status change</th>
+                        <th scope="col">Source</th>
+                    </tr>
+                </thead>
+
+                <tbody>
+                    @foreach (var item in Model.Events)
+                    {
+                        <tr>
+                            <td class="text-nowrap">
+                                <div>
+                                    @item.OccurredAtUtc.ToLocalTime().ToString(
+                                        "dd MMM yyyy",
+                                        CultureInfo.CurrentCulture)
+                                </div>
+
+                                <small class="text-muted">
+                                    @item.OccurredAtUtc.ToLocalTime().ToString(
+                                        "HH:mm:ss",
+                                        CultureInfo.CurrentCulture)
+                                </small>
+                            </td>
+
+                            <td>
+                                <div class="fw-semibold">@item.EventType</div>
+                                <small class="text-muted">@item.Description</small>
+                            </td>
+
+                            <td>
+                                <div>
+                                    @(string.IsNullOrWhiteSpace(item.FileName)
+                                        ? "—"
+                                        : item.FileName)
+                                </div>
+
+                                @if (!string.IsNullOrWhiteSpace(item.OriginalDocumentId))
+                                {
+                                    <small class="text-muted">
+                                        DocuWare ID: @item.OriginalDocumentId
+                                    </small>
+                                }
+
+                                @if (!string.IsNullOrWhiteSpace(item.AgreementId))
+                                {
+                                    <small class="text-muted d-block">
+                                        Agreement: @item.AgreementId
+                                    </small>
+                                }
+
+                                @if (!string.IsNullOrWhiteSpace(item.SignerEmail))
+                                {
+                                    <small class="text-muted d-block">
+                                        Signer: @item.SignerEmail
+                                    </small>
+                                }
+                            </td>
+
+                            <td>@item.ActorName</td>
+
+                            <td class="text-nowrap">
+                                @if (
+                                    !string.IsNullOrWhiteSpace(item.PreviousStatus) ||
+                                    !string.IsNullOrWhiteSpace(item.NewStatus))
+                                {
+                                    <small>@(item.PreviousStatus ?? "—")</small>
+                                    <span class="text-muted"> → </span>
+                                    <small class="fw-semibold">
+                                        @(item.NewStatus ?? "—")
+                                    </small>
+                                }
+                                else
+                                {
+                                    <span class="text-muted">—</span>
+                                }
+                            </td>
+
+                            <td>
+                                <span class="badge bg-light text-dark border">
+                                    @item.Source
+                                </span>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+
+    <div class="small text-muted">
+        Audit timestamps are stored in UTC and displayed in the
+        server's local time zone. Events are scoped to your signed-in account.
+    </div>
+</div>

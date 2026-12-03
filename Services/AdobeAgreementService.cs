@@ -1,4 +1,9 @@
 ﻿
+using System;
+using System.ComponentModel.DataAnnotations;
+using System.IO;
+using System.Linq;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -6,12 +11,26 @@ using System.Text.Json;
 using DocuWareAdobeSignIntegration.Data;
 using DocuWareAdobeSignIntegration.Models;
 
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+
 namespace DocuWareAdobeSignIntegration.Services;
 
 public class AdobeAgreementService
 {
     private const string DevelopmentDefaultApiAccessPoint =
         "https://api.na3.adobesign.com";
+
+    private const long MaximumPdfSizeBytes =
+        50L * 1024L * 1024L;
+
+    private const int MaximumAdobeResponseSizeBytes =
+        1024 * 1024;
+
+    private const int MaximumAccessTokenLength = 16384;
+
+    private const int MaximumTransientDocumentIdLength = 256;
 
     private readonly DocuWareDocumentService _docuWareDocumentService;
     private readonly ApplicationDbContext _dbContext;
@@ -21,7 +40,8 @@ public class AdobeAgreementService
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
-        PropertyNameCaseInsensitive = true
+        PropertyNameCaseInsensitive = true,
+        MaxDepth = 16
     };
 
     public AdobeAgreementService(
@@ -31,16 +51,30 @@ public class AdobeAgreementService
         ILogger<AdobeAgreementService> logger,
         IConfiguration configuration)
     {
-        _docuWareDocumentService = docuWareDocumentService;
-        _dbContext = dbContext;
-        _httpClient = httpClient;
-        _logger = logger;
-        _configuration = configuration;
+        _docuWareDocumentService =
+            docuWareDocumentService
+            ?? throw new ArgumentNullException(nameof(docuWareDocumentService));
+
+        _dbContext =
+            dbContext
+            ?? throw new ArgumentNullException(nameof(dbContext));
+
+        _httpClient =
+            httpClient
+            ?? throw new ArgumentNullException(nameof(httpClient));
+
+        _logger =
+            logger
+            ?? throw new ArgumentNullException(nameof(logger));
+
+        _configuration =
+            configuration
+            ?? throw new ArgumentNullException(nameof(configuration));
     }
 
     // =====================================================
     // STEP 1: UPLOAD TRANSIENT DOCUMENT
-    // Development-only compatibility overload.
+    // DEVELOPMENT COMPATIBILITY OVERLOAD
     // =====================================================
 
     public Task<string> UploadTransientDocumentAsync(
@@ -50,7 +84,8 @@ public class AdobeAgreementService
         return UploadTransientDocumentAsync(
             accessToken,
             DevelopmentDefaultApiAccessPoint,
-            filePath);
+            filePath,
+            CancellationToken.None);
     }
 
     // =====================================================
@@ -63,21 +98,31 @@ public class AdobeAgreementService
         string filePath,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(accessToken))
+        ValidateAccessToken(accessToken);
+
+        var baseUri = ValidateApiAccessPoint(apiAccessPoint);
+
+        if (string.IsNullOrWhiteSpace(filePath))
         {
             throw new ArgumentException(
-                "Adobe access token is required.",
-                nameof(accessToken));
+                "A PDF file path is required.",
+                nameof(filePath));
         }
 
         if (!File.Exists(filePath))
         {
             throw new FileNotFoundException(
-                "The PDF file could not be found.",
-                filePath);
+                "The PDF file could not be found.");
         }
 
-        var baseUri = ValidateApiAccessPoint(apiAccessPoint);
+        var fileInfo = new FileInfo(filePath);
+
+        if (fileInfo.Length <= 0 ||
+            fileInfo.Length > MaximumPdfSizeBytes)
+        {
+            throw new InvalidOperationException(
+                "The PDF file is empty or exceeds the permitted upload size.");
+        }
 
         var fileName = Path.GetFileName(filePath);
 
@@ -86,20 +131,46 @@ public class AdobeAgreementService
             fileName = "Agreement.pdf";
         }
 
+        fileName = SanitizeFileName(fileName);
+
+        // Validate the actual file content before uploading.
+        await using (var validationStream = new FileStream(
+            filePath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            bufferSize: 81920,
+            useAsync: true))
+        {
+            if (!await IsPdfStreamAsync(
+                    validationStream,
+                    cancellationToken))
+            {
+                throw new InvalidOperationException(
+                    "The selected file is not a valid PDF.");
+            }
+        }
+
         using var form = new MultipartFormDataContent();
 
         form.Add(
             new StringContent(fileName),
             "File-Name");
 
-        var fileBytes = await File.ReadAllBytesAsync(
+        await using var fileStream = new FileStream(
             filePath,
-            cancellationToken);
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.Read,
+            bufferSize: 81920,
+            useAsync: true);
 
-        var fileContent = new ByteArrayContent(fileBytes);
+        using var fileContent = new StreamContent(fileStream);
 
         fileContent.Headers.ContentType =
             new MediaTypeHeaderValue("application/pdf");
+
+        fileContent.Headers.ContentLength = fileInfo.Length;
 
         form.Add(
             fileContent,
@@ -115,50 +186,69 @@ public class AdobeAgreementService
                 "Bearer",
                 accessToken);
 
+        httpRequest.Headers.Accept.Add(
+            new MediaTypeWithQualityHeaderValue("application/json"));
+
         httpRequest.Content = form;
 
         using var response = await _httpClient.SendAsync(
             httpRequest,
-            cancellationToken);
-
-        var json = await response.Content.ReadAsStringAsync(
+            HttpCompletionOption.ResponseHeadersRead,
             cancellationToken);
 
         if (!response.IsSuccessStatusCode)
         {
-            _logger.LogError(
-                "Adobe transient document upload failed. HTTP status: {StatusCode}. Response: {Response}",
-                (int)response.StatusCode,
-                json);
+            _logger.LogWarning(
+                "Adobe transient document upload failed. HTTP status: {StatusCode}.",
+                (int)response.StatusCode);
 
             throw new HttpRequestException(
                 $"Adobe transient document upload failed with HTTP status {(int)response.StatusCode}.");
         }
 
-        var result =
-            JsonSerializer.Deserialize<AdobeTransientDocumentResponse>(
-                json,
-                JsonOptions);
+        var json = await ReadLimitedResponseAsync(
+            response,
+            cancellationToken);
 
-        if (result == null ||
-            string.IsNullOrWhiteSpace(result.TransientDocumentId))
+        AdobeTransientDocumentResponse? result;
+
+        try
         {
-            _logger.LogError(
+            result =
+                JsonSerializer.Deserialize<AdobeTransientDocumentResponse>(
+                    json,
+                    JsonOptions);
+        }
+        catch (JsonException)
+        {
+            _logger.LogWarning(
                 "Adobe returned an invalid transient document response.");
 
             throw new InvalidOperationException(
-                "Adobe did not return a transient document ID.");
+                "Adobe returned an invalid transient document response.");
+        }
+
+        if (result == null ||
+            !IsValidIdentifier(
+                result.TransientDocumentId,
+                MaximumTransientDocumentIdLength))
+        {
+            _logger.LogWarning(
+                "Adobe returned an invalid transient document identifier.");
+
+            throw new InvalidOperationException(
+                "Adobe did not return a valid transient document ID.");
         }
 
         _logger.LogInformation(
             "Adobe transient document uploaded successfully.");
 
-        return result.TransientDocumentId;
+        return result.TransientDocumentId.Trim();
     }
 
     // =====================================================
     // STEP 2: CREATE ADOBE AGREEMENT
-    // Development-only compatibility overload.
+    // DEVELOPMENT COMPATIBILITY OVERLOAD
     // =====================================================
 
     public Task<string> CreateAdobeAgreementAsync(
@@ -170,7 +260,8 @@ public class AdobeAgreementService
             accessToken,
             DevelopmentDefaultApiAccessPoint,
             transientDocumentId,
-            recipientEmail);
+            recipientEmail,
+            CancellationToken.None);
     }
 
     // =====================================================
@@ -184,28 +275,20 @@ public class AdobeAgreementService
         string recipientEmail,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(accessToken))
-        {
-            throw new ArgumentException(
-                "Adobe access token is required.",
-                nameof(accessToken));
-        }
+        ValidateAccessToken(accessToken);
 
-        if (string.IsNullOrWhiteSpace(transientDocumentId))
+        var baseUri = ValidateApiAccessPoint(apiAccessPoint);
+
+        if (!IsValidIdentifier(
+                transientDocumentId,
+                MaximumTransientDocumentIdLength))
         {
             throw new ArgumentException(
-                "Adobe transient document ID is required.",
+                "A valid Adobe transient document ID is required.",
                 nameof(transientDocumentId));
         }
 
-        if (string.IsNullOrWhiteSpace(recipientEmail))
-        {
-            throw new ArgumentException(
-                "Recipient email is required.",
-                nameof(recipientEmail));
-        }
-
-        var baseUri = ValidateApiAccessPoint(apiAccessPoint);
+        recipientEmail = ValidateEmail(recipientEmail);
 
         var postSignRedirectUrl =
             _configuration["AdobeSign:PostSignRedirectUrl"];
@@ -220,7 +303,7 @@ public class AdobeAgreementService
             !string.IsNullOrEmpty(redirectUri.Fragment))
         {
             throw new InvalidOperationException(
-                "AdobeSign:PostSignRedirectUrl must be configured with a valid HTTPS URL without query strings or fragments.");
+                "AdobeSign:PostSignRedirectUrl must be configured with a valid HTTPS URL without credentials, query strings or fragments.");
         }
 
         var requestBody = new
@@ -229,7 +312,7 @@ public class AdobeAgreementService
             {
                 new
                 {
-                    transientDocumentId
+                    transientDocumentId = transientDocumentId.Trim()
                 }
             },
 
@@ -272,54 +355,69 @@ public class AdobeAgreementService
                 "Bearer",
                 accessToken);
 
+        httpRequest.Headers.Accept.Add(
+            new MediaTypeWithQualityHeaderValue("application/json"));
+
         httpRequest.Content = JsonContent.Create(requestBody);
 
         using var response = await _httpClient.SendAsync(
             httpRequest,
-            cancellationToken);
-
-        var json = await response.Content.ReadAsStringAsync(
+            HttpCompletionOption.ResponseHeadersRead,
             cancellationToken);
 
         if (!response.IsSuccessStatusCode)
         {
-            _logger.LogError(
-                "Adobe agreement creation failed. HTTP status: {StatusCode}. Response: {Response}",
-                (int)response.StatusCode,
-                json);
+            _logger.LogWarning(
+                "Adobe agreement creation failed. HTTP status: {StatusCode}.",
+                (int)response.StatusCode);
 
             throw new HttpRequestException(
                 $"Adobe agreement creation failed with HTTP status {(int)response.StatusCode}.");
         }
 
-        var agreement =
-            JsonSerializer.Deserialize<AdobeAgreementResponse>(
-                json,
-                JsonOptions);
+        var json = await ReadLimitedResponseAsync(
+            response,
+            cancellationToken);
 
-        if (agreement == null ||
-            string.IsNullOrWhiteSpace(agreement.Id))
+        AdobeAgreementResponse? agreement;
+
+        try
         {
-            _logger.LogError(
+            agreement =
+                JsonSerializer.Deserialize<AdobeAgreementResponse>(
+                    json,
+                    JsonOptions);
+        }
+        catch (JsonException)
+        {
+            _logger.LogWarning(
                 "Adobe returned an invalid agreement response.");
 
             throw new InvalidOperationException(
-                "Adobe did not return an agreement ID.");
+                "Adobe returned an invalid agreement response.");
+        }
+
+        if (agreement == null ||
+            !IsValidIdentifier(agreement.Id, 128))
+        {
+            _logger.LogWarning(
+                "Adobe returned an invalid agreement identifier.");
+
+            throw new InvalidOperationException(
+                "Adobe did not return a valid agreement ID.");
         }
 
         _logger.LogInformation(
-            "Adobe agreement created successfully. Agreement ID: {AgreementId}",
-            agreement.Id);
+            "Adobe agreement created successfully.");
 
-        return agreement.Id;
+        return agreement.Id.Trim();
     }
 
     // =====================================================
     // STEP 3: DOCUWARE -> ADOBE SIGN -> DATABASE WORKFLOW
     //
     // The employee explicitly chooses when to save the
-    // signed PDF. Webhook/status sync only changes the
-    // workflow status to Signed.
+    // signed PDF.
     //
     // No automatic signed PDF download.
     // No automatic DocuWare replacement.
@@ -335,69 +433,42 @@ public class AdobeAgreementService
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        if (string.IsNullOrWhiteSpace(userId))
+        if (!IsValidIdentifier(userId, 450))
         {
             throw new ArgumentException(
-                "The authenticated employee user ID is required.",
+                "The authenticated employee user ID is invalid.",
                 nameof(userId));
         }
 
-        if (string.IsNullOrWhiteSpace(accessToken))
-        {
-            throw new ArgumentException(
-                "Adobe access token is required.",
-                nameof(accessToken));
-        }
-
-        if (string.IsNullOrWhiteSpace(docuWareAccessToken))
-        {
-            throw new ArgumentException(
-                "DocuWare access token is required.",
-                nameof(docuWareAccessToken));
-        }
-
-        if (string.IsNullOrWhiteSpace(request.DocumentId))
-        {
-            throw new ArgumentException(
-                "DocuWare document ID is required.",
-                nameof(request.DocumentId));
-        }
-
-        if (string.IsNullOrWhiteSpace(request.RecipientEmail))
-        {
-            throw new ArgumentException(
-                "Recipient email is required.",
-                nameof(request.RecipientEmail));
-        }
-
-        if (string.IsNullOrWhiteSpace(request.RecipientName))
-        {
-            throw new ArgumentException(
-                "Recipient name is required.",
-                nameof(request.RecipientName));
-        }
+        ValidateAccessToken(accessToken);
+        ValidateAccessToken(docuWareAccessToken);
 
         var baseUri = ValidateApiAccessPoint(apiAccessPoint);
+
+        ValidateSignRequest(request);
 
         var fileCabinetId =
             _configuration["DocuWare:FileCabinetId"];
 
-        if (string.IsNullOrWhiteSpace(fileCabinetId))
+        if (!IsValidIdentifier(fileCabinetId, 256))
         {
             throw new InvalidOperationException(
-                "DocuWare:FileCabinetId is not configured.");
+                "DocuWare:FileCabinetId is not configured correctly.");
         }
+
+        userId = userId.Trim();
+        fileCabinetId = fileCabinetId.Trim();
 
         string? filePath = null;
 
         try
         {
             _logger.LogInformation(
-                "Starting Adobe agreement processing for DocuWare document {DocumentId}, employee {UserId}.",
-                request.DocumentId,
-                userId);
+                "Starting Adobe agreement processing for an authenticated employee.");
 
-            // STEP 1: DOWNLOAD THE ORIGINAL DOCUMENT FROM DOCUWARE.
+            // --------------------------------------------------
+            // STEP 1: DOWNLOAD ORIGINAL DOCUWARE DOCUMENT
+            // --------------------------------------------------
 
             filePath =
                 await _docuWareDocumentService.DownloadDocumentAsync(
@@ -412,6 +483,15 @@ public class AdobeAgreementService
                     "The DocuWare document could not be downloaded.");
             }
 
+            var fileInfo = new FileInfo(filePath);
+
+            if (fileInfo.Length <= 0 ||
+                fileInfo.Length > MaximumPdfSizeBytes)
+            {
+                throw new InvalidOperationException(
+                    "The downloaded document is empty or exceeds the permitted size.");
+            }
+
             var fileName = Path.GetFileName(filePath);
 
             if (string.IsNullOrWhiteSpace(fileName))
@@ -419,25 +499,29 @@ public class AdobeAgreementService
                 fileName = $"Document-{request.DocumentId}.pdf";
             }
 
+            fileName = SanitizeFileName(fileName);
+
             _logger.LogInformation(
                 "Original DocuWare document downloaded successfully.");
 
-            // STEP 2: GET THE ORIGINAL DOCUWARE SECTION ID.
-            // Retain this information for the employee's
-            // optional Save to DocuWare action.
+            // --------------------------------------------------
+            // STEP 2: GET ORIGINAL DOCUWARE SECTION ID
+            // --------------------------------------------------
 
             var sectionId =
                 await _docuWareDocumentService.GetDocumentSectionIdAsync(
                     request.DocumentId,
                     docuWareAccessToken);
 
-            if (string.IsNullOrWhiteSpace(sectionId))
+            if (!IsValidIdentifier(sectionId, 256))
             {
                 throw new InvalidOperationException(
                     "Could not identify the original DocuWare document section.");
             }
 
-            // STEP 3: UPLOAD THE DOCUMENT TO ADOBE.
+            // --------------------------------------------------
+            // STEP 3: UPLOAD DOCUMENT TO ADOBE
+            // --------------------------------------------------
 
             var transientDocumentId =
                 await UploadTransientDocumentAsync(
@@ -447,9 +531,11 @@ public class AdobeAgreementService
                     cancellationToken);
 
             _logger.LogInformation(
-                "Adobe transient document uploaded successfully.");
+                "Document uploaded to Adobe Sign successfully.");
 
-            // STEP 4: CREATE THE ADOBE AGREEMENT.
+            // --------------------------------------------------
+            // STEP 4: CREATE ADOBE AGREEMENT
+            // --------------------------------------------------
 
             var adobeAgreementId =
                 await CreateAdobeAgreementAsync(
@@ -460,10 +546,11 @@ public class AdobeAgreementService
                     cancellationToken);
 
             _logger.LogInformation(
-                "Adobe agreement created. Agreement ID: {AgreementId}",
-                adobeAgreementId);
+                "Adobe agreement created successfully.");
 
-            // STEP 5: SAVE THE WORKFLOW IN THE APPLICATION DATABASE.
+            // --------------------------------------------------
+            // STEP 5: SAVE WORKFLOW TO DATABASE
+            // --------------------------------------------------
 
             var now = DateTime.UtcNow;
 
@@ -472,16 +559,16 @@ public class AdobeAgreementService
                 AgreementId = adobeAgreementId,
                 UserId = userId,
 
-                SignerName = request.RecipientName,
-                SignerEmail = request.RecipientEmail,
+                SignerName = request.RecipientName.Trim(),
+                SignerEmail = request.RecipientEmail.Trim(),
 
                 Subject = string.IsNullOrWhiteSpace(request.AgreementNumber)
                     ? "DocuWare Agreement"
-                    : request.AgreementNumber,
+                    : request.AgreementNumber.Trim(),
 
-                OriginalDocumentId = request.DocumentId,
+                OriginalDocumentId = request.DocumentId.Trim(),
                 FileCabinetId = fileCabinetId,
-                SectionId = sectionId,
+                SectionId = sectionId.Trim(),
 
                 FileName = fileName,
 
@@ -497,30 +584,22 @@ public class AdobeAgreementService
 
             _dbContext.AdobeAgreementWorkflows.Add(workflow);
 
-            await _dbContext.SaveChangesAsync(
-                cancellationToken);
+            await _dbContext.SaveChangesAsync(cancellationToken);
 
             _logger.LogInformation(
-                "Adobe workflow saved. Workflow ID: {WorkflowId}, Agreement ID: {AgreementId}, Original document ID: {DocumentId}.",
-                workflow.Id,
-                workflow.AgreementId,
-                workflow.OriginalDocumentId);
+                "Adobe workflow saved successfully. Workflow ID: {WorkflowId}.",
+                workflow.Id);
 
-            // STEP 6: RETURN TO THE DASHBOARD.
-            //
-            // Do not wait for the signer.
-            // Do not download the signed PDF here.
-            // The Adobe webhook/status sync will later
-            // change the workflow status to Signed.
-            //
-            // The employee can then explicitly choose
-            // the Save action.
+            // --------------------------------------------------
+            // STEP 6: RETURN RESULT
+            // --------------------------------------------------
 
             return new
             {
                 Success = true,
 
-                Message = "Agreement submitted successfully. The recipient has been sent the signing request.",
+                Message =
+                    "Agreement submitted successfully. The recipient has been sent the signing request.",
 
                 DocumentId = request.DocumentId,
 
@@ -539,20 +618,27 @@ public class AdobeAgreementService
                 Status = workflow.Status
             };
         }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(
+                "Adobe agreement processing was cancelled.");
+
+            throw;
+        }
         catch (Exception ex)
         {
             _logger.LogError(
-                ex,
-                "Agreement processing failed for DocuWare document {DocumentId}, employee {UserId}.",
-                request.DocumentId,
-                userId);
+                "Adobe agreement processing failed. Exception type: {ExceptionType}.",
+                ex.GetType().Name);
 
             throw;
         }
         finally
         {
-            // The temporary original PDF is no longer needed
-            // after it has been uploaded to Adobe.
+            // --------------------------------------------------
+            // CLEAN UP TEMPORARY ORIGINAL PDF
+            // --------------------------------------------------
 
             if (!string.IsNullOrWhiteSpace(filePath))
             {
@@ -566,18 +652,128 @@ public class AdobeAgreementService
                 catch (Exception cleanupException)
                 {
                     _logger.LogWarning(
-                        cleanupException,
-                        "Could not delete temporary PDF file.");
+                        "Could not delete temporary PDF file. Exception type: {ExceptionType}.",
+                        cleanupException.GetType().Name);
                 }
             }
         }
     }
 
     // =====================================================
-    // API ACCESS POINT VALIDATION
+    // SIGN REQUEST VALIDATION
     // =====================================================
 
-    private static string ValidateApiAccessPoint(string value)
+    private static void ValidateSignRequest(SignRequest request)
+    {
+        if (!IsValidIdentifier(request.DocumentId, 100))
+        {
+            throw new ArgumentException(
+                "A valid DocuWare document ID is required.",
+                nameof(request));
+        }
+
+        if (string.IsNullOrWhiteSpace(request.RecipientName) ||
+            request.RecipientName.Trim().Length > 255 ||
+            request.RecipientName.Any(char.IsControl))
+        {
+            throw new ArgumentException(
+                "A valid recipient name is required.",
+                nameof(request));
+        }
+
+        _ = ValidateEmail(request.RecipientEmail);
+
+        if (request.AgreementNumber?.Length > 100)
+        {
+            throw new ArgumentException(
+                "The agreement number is too long.",
+                nameof(request));
+        }
+
+        if (request.AgreementNumber?.Any(char.IsControl) == true)
+        {
+            throw new ArgumentException(
+                "The agreement number contains invalid characters.",
+                nameof(request));
+        }
+    }
+
+    // =====================================================
+    // ACCESS TOKEN VALIDATION
+    // =====================================================
+
+    private static void ValidateAccessToken(string? accessToken)
+    {
+        if (string.IsNullOrWhiteSpace(accessToken) ||
+            accessToken.Length > MaximumAccessTokenLength ||
+            accessToken.Any(char.IsControl) ||
+            accessToken.Any(char.IsWhiteSpace))
+        {
+            throw new ArgumentException(
+                "A valid access token is required.",
+                nameof(accessToken));
+        }
+    }
+
+    // =====================================================
+    // EMAIL VALIDATION
+    // =====================================================
+
+    private static string ValidateEmail(string? email)
+    {
+        if (string.IsNullOrWhiteSpace(email))
+        {
+            throw new ArgumentException(
+                "A recipient email address is required.",
+                nameof(email));
+        }
+
+        email = email.Trim();
+
+        if (email.Length > 320 ||
+            email.Any(char.IsControl))
+        {
+            throw new ArgumentException(
+                "The recipient email address is invalid.",
+                nameof(email));
+        }
+
+        var emailAttribute = new EmailAddressAttribute();
+
+        if (!emailAttribute.IsValid(email))
+        {
+            throw new ArgumentException(
+                "The recipient email address is invalid.",
+                nameof(email));
+        }
+
+        return email;
+    }
+
+    // =====================================================
+    // IDENTIFIER VALIDATION
+    // =====================================================
+
+    private static bool IsValidIdentifier(
+        string? value,
+        int maximumLength)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return false;
+        }
+
+        value = value.Trim();
+
+        return value.Length <= maximumLength &&
+               !value.Any(char.IsControl);
+    }
+
+    // =====================================================
+    // ADOBE API ACCESS POINT VALIDATION
+    // =====================================================
+
+    private static string ValidateApiAccessPoint(string? value)
     {
         if (!Uri.TryCreate(
                 value,
@@ -586,13 +782,180 @@ public class AdobeAgreementService
             uri.Scheme != Uri.UriSchemeHttps ||
             !string.IsNullOrEmpty(uri.UserInfo) ||
             !string.IsNullOrEmpty(uri.Query) ||
-            !string.IsNullOrEmpty(uri.Fragment))
+            !string.IsNullOrEmpty(uri.Fragment) ||
+            !uri.IsDefaultPort)
         {
             throw new InvalidOperationException(
                 "Adobe returned an invalid API access point.");
         }
 
+        // Only allow Adobe Sign API regional hosts.
+        // This prevents an untrusted API URL from receiving
+        // the application's Adobe bearer token.
+
+        var host = uri.Host;
+
+        if (!host.EndsWith(
+                ".adobesign.com",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "The Adobe API access point host is not trusted.");
+        }
+
+        if (!host.StartsWith(
+                "api.",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "The Adobe API access point host is invalid.");
+        }
+
+        var region = host["api.".Length..];
+
+        if (string.IsNullOrWhiteSpace(region) ||
+            region.Contains('.') ||
+            region.Any(c =>
+                !char.IsLetterOrDigit(c) && c != '-'))
+        {
+            throw new InvalidOperationException(
+                "The Adobe API access point region is invalid.");
+        }
+
         return uri.GetLeftPart(UriPartial.Authority)
             .TrimEnd('/');
+    }
+
+    // =====================================================
+    // SAFE FILE NAME
+    // =====================================================
+
+    private static string SanitizeFileName(string fileName)
+    {
+        fileName = Path.GetFileName(fileName);
+
+        foreach (var invalidCharacter in Path.GetInvalidFileNameChars())
+        {
+            fileName = fileName.Replace(invalidCharacter, '_');
+        }
+
+        fileName = new string(
+            fileName.Where(c => !char.IsControl(c)).ToArray());
+
+        if (string.IsNullOrWhiteSpace(fileName))
+        {
+            return "Agreement.pdf";
+        }
+
+        const int maximumLength = 180;
+
+        if (fileName.Length > maximumLength)
+        {
+            var extension = Path.GetExtension(fileName);
+
+            if (string.IsNullOrWhiteSpace(extension) ||
+                extension.Length > 10)
+            {
+                extension = ".pdf";
+            }
+
+            var baseName = Path.GetFileNameWithoutExtension(fileName);
+
+            var maximumBaseLength =
+                maximumLength - extension.Length;
+
+            fileName =
+                baseName[..Math.Min(baseName.Length, maximumBaseLength)]
+                + extension;
+        }
+
+        return fileName;
+    }
+
+    // =====================================================
+    // PDF SIGNATURE VALIDATION
+    // =====================================================
+
+    private static async Task<bool> IsPdfStreamAsync(
+        Stream stream,
+        CancellationToken cancellationToken)
+    {
+        if (!stream.CanRead || !stream.CanSeek)
+        {
+            return false;
+        }
+
+        stream.Position = 0;
+
+        var buffer = new byte[1028];
+
+        var bytesRead = await stream.ReadAsync(
+            buffer.AsMemory(0, buffer.Length),
+            cancellationToken);
+
+        stream.Position = 0;
+
+        if (bytesRead < 5)
+        {
+            return false;
+        }
+
+        return buffer
+            .AsSpan(0, bytesRead)
+            .IndexOf("%PDF-"u8) >= 0;
+    }
+
+    // =====================================================
+    // LIMITED ADOBE RESPONSE READER
+    // =====================================================
+
+    private static async Task<string> ReadLimitedResponseAsync(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        var contentLength = response.Content.Headers.ContentLength;
+
+        if (contentLength.HasValue &&
+            contentLength.Value > MaximumAdobeResponseSizeBytes)
+        {
+            throw new InvalidOperationException(
+                "Adobe returned a response that exceeds the permitted size.");
+        }
+
+        await using var responseStream =
+            await response.Content.ReadAsStreamAsync(cancellationToken);
+
+        using var memoryStream = new MemoryStream();
+
+        var buffer = new byte[81920];
+
+        var totalBytesRead = 0;
+
+        while (true)
+        {
+            var bytesRead = await responseStream.ReadAsync(
+                buffer.AsMemory(0, buffer.Length),
+                cancellationToken);
+
+            if (bytesRead == 0)
+            {
+                break;
+            }
+
+            totalBytesRead += bytesRead;
+
+            if (totalBytesRead > MaximumAdobeResponseSizeBytes)
+            {
+                throw new InvalidOperationException(
+                    "Adobe returned a response that exceeds the permitted size.");
+            }
+
+            await memoryStream.WriteAsync(
+                buffer.AsMemory(0, bytesRead),
+                cancellationToken);
+        }
+
+        return System.Text.Encoding.UTF8.GetString(
+            memoryStream.ToArray());
     }
 }

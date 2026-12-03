@@ -1,0 +1,3260 @@
+﻿@page "{id:guid}"
+@using System.Collections.Generic
+@using System.Linq
+@using System.Text.Json
+@using System.Text.Encodings.Web
+@model DocuWareAdobeSignIntegration.Pages.DocumentLayouts.DesignerModel
+
+@{
+    ViewData["Title"] = "PDF Layout Designer";
+
+    var layout = Model.Layout;
+
+    var jsonOptions = new JsonSerializerOptions
+    {
+        Encoder = JavaScriptEncoder.Default
+    };
+
+    var savedFields = layout == null
+        ? new List<object>()
+        : layout.Fields.Select(field => (object)new
+        {
+            fieldName = field.FieldName,
+            fieldType = field.FieldType,
+            signerNumber = field.SignerNumber,
+            pageNumber = field.PageNumber,
+            x = field.X,
+            y = field.Y,
+            width = field.Width,
+            height = field.Height,
+            isRequired = field.IsRequired
+        }).ToList();
+
+    var savedPages = layout == null
+        ? new List<object>()
+        : layout.Pages
+            .OrderBy(page => page.PageNumber)
+            .Select(page => (object)new
+            {
+                pageNumber = page.PageNumber,
+                pageWidth = page.PageWidth,
+                pageHeight = page.PageHeight,
+                measurementUnit = page.MeasurementUnit,
+
+                rotation = page.Rotation,
+
+                mediaBoxLeft = page.MediaBoxLeft,
+                mediaBoxBottom = page.MediaBoxBottom,
+                mediaBoxRight = page.MediaBoxRight,
+                mediaBoxTop = page.MediaBoxTop,
+
+                cropBoxLeft = page.CropBoxLeft,
+                cropBoxBottom = page.CropBoxBottom,
+                cropBoxRight = page.CropBoxRight,
+                cropBoxTop = page.CropBoxTop
+            })
+            .ToList();
+
+    var serializedFields =
+        JsonSerializer.Serialize(savedFields, jsonOptions);
+
+    var serializedPages =
+        JsonSerializer.Serialize(savedPages, jsonOptions);
+
+    var pdfUrl = layout == null
+        ? null
+        : Url.Page(
+            "./Designer",
+            "Pdf",
+            new { id = layout.Id });
+
+    var serializedPdfUrl =
+        JsonSerializer.Serialize(pdfUrl, jsonOptions);
+
+    var returnToSigningPage =
+        !string.IsNullOrWhiteSpace(Model.ReturnToken);
+
+    var serializedReturnToSigningPage =
+        JsonSerializer.Serialize(returnToSigningPage);
+}
+
+@if (layout == null)
+{
+    <div class="container py-4">
+        <div class="alert alert-danger">
+            The requested document layout could not be found.
+        </div>
+
+        <a asp-page="/DocumentLayouts/Index"
+           class="btn btn-outline-secondary">
+            Back to Layouts
+        </a>
+    </div>
+}
+else
+{
+    <div class="container-fluid py-3">
+
+        <!-- HEADER -->
+
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+            <div>
+                <h3 class="mb-1">PDF Layout Designer</h3>
+
+                <div class="text-muted">
+                    @layout.TemplateName
+
+                    <span class="ms-2 badge bg-secondary">
+                        Version @layout.Version
+                    </span>
+                </div>
+            </div>
+
+            <div class="d-flex gap-2">
+                <a asp-page="/DocumentLayouts/Index"
+                   class="btn btn-outline-secondary">
+                    Back to Layouts
+                </a>
+
+                <button type="submit"
+                        form="layoutForm"
+                        id="saveLayoutButton"
+                        class="btn btn-primary"
+                        disabled>
+
+                    <i class="bi bi-save me-1"></i>
+
+                    @if (returnToSigningPage)
+                    {
+                        <text>Save &amp; Return to Send for Signature</text>
+                    }
+                    else
+                    {
+                        <text>Save Layout</text>
+                    }
+                </button>
+            </div>
+        </div>
+
+        <!-- SUCCESS MESSAGE -->
+        @if (!string.IsNullOrWhiteSpace(Model.SuccessMessage))
+        {
+            <div class="alert alert-success" role="status">
+                @Model.SuccessMessage
+            </div>
+        }
+
+        <!-- ERROR MESSAGE -->
+        @if (!string.IsNullOrWhiteSpace(Model.ErrorMessage))
+        {
+            <div class="alert alert-danger" role="alert">
+                @Model.ErrorMessage
+            </div>
+        }
+
+        <!-- INSTRUCTIONS -->
+
+        <div class="alert alert-info">
+            <strong>How to configure your document:</strong>
+
+            <ul class="mb-0 mt-2">
+                <li>Select a field from the toolbar and click on the PDF to place it.</li>
+                <li>Drag a field from the toolbar onto the PDF.</li>
+                <li>Drag an existing field to move it.</li>
+                <li>Move a field onto another PDF page to change its page.</li>
+                <li>Drag the red handle at the bottom-right corner to resize a field.</li>
+                <li>Use Left, Top, Width and Height to enter precise dimensions.</li>
+                <li>Choose the default signer before placing new fields.</li>
+                <li>You can also change the signer assigned to an existing field.</li>
+                <li>Check the signer number displayed inside each field before saving.</li>
+                <li>Save the layout when you have finished.</li>
+            </ul>
+        </div>
+
+        <!-- PDF GEOMETRY WARNING -->
+
+        <div id="geometryWarning"
+             class="alert alert-warning"
+             style="display:none;"
+             role="alert">
+
+            <strong>PDF template dimensions or orientation have changed.</strong>
+
+            <p class="mb-2 mt-2">
+                The loaded PDF has a different page count, size, rotation,
+                MediaBox or CropBox compared with the PDF previously used
+                for this layout. Review the document before saving.
+            </p>
+
+            <div class="form-check">
+                <input type="checkbox"
+                       id="confirmGeometryChange"
+                       class="form-check-input" />
+
+                <label for="confirmGeometryChange"
+                       class="form-check-label">
+                    I have checked the PDF and want to update this layout
+                    using the currently loaded document.
+                </label>
+            </div>
+        </div>
+
+        <!-- MAIN DESIGNER -->
+
+        <div class="row g-3">
+
+            <!-- FIELD TOOLBAR -->
+
+            <div class="col-xl-2 col-lg-3">
+
+                <div class="card shadow-sm mb-3">
+
+                    <div class="card-header">
+                        <strong>Available Fields</strong>
+                    </div>
+
+                    <div class="card-body">
+
+                        <p class="small text-muted">
+                            Select or drag a field onto the PDF.
+                        </p>
+
+                        <div class="d-grid gap-2">
+
+                            <button type="button"
+                                    class="btn btn-outline-primary field-tool"
+                                    draggable="true"
+                                    data-type="Signature">
+                                <i class="bi bi-pen me-2"></i>
+                                Signature
+                            </button>
+
+                            <button type="button"
+                                    class="btn btn-outline-primary field-tool"
+                                    draggable="true"
+                                    data-type="Initials">
+                                <i class="bi bi-type me-2"></i>
+                                Initials
+                            </button>
+
+                            <button type="button"
+                                    class="btn btn-outline-primary field-tool"
+                                    draggable="true"
+                                    data-type="Name">
+                                <i class="bi bi-person me-2"></i>
+                                Name
+                            </button>
+
+                            <button type="button"
+                                    class="btn btn-outline-primary field-tool"
+                                    draggable="true"
+                                    data-type="Date">
+                                <i class="bi bi-calendar me-2"></i>
+                                Date
+                            </button>
+
+                            <button type="button"
+                                    class="btn btn-outline-primary field-tool"
+                                    draggable="true"
+                                    data-type="Text">
+                                <i class="bi bi-fonts me-2"></i>
+                                Text
+                            </button>
+
+                            <button type="button"
+                                    class="btn btn-outline-primary field-tool"
+                                    draggable="true"
+                                    data-type="Checkbox">
+                                <i class="bi bi-check-square me-2"></i>
+                                Checkbox
+                            </button>
+
+                        </div>
+
+                        <hr />
+
+                        <!-- DEFAULT SIGNER FOR NEW FIELDS -->
+
+                        <div class="mb-2">
+                            <label for="newFieldSignerNumber"
+                                   class="form-label fw-semibold">
+                                Default Signer for New Fields
+                            </label>
+
+                            <select id="newFieldSignerNumber"
+                                    class="form-select">
+
+                                @for (var signer = 1; signer <= 10; signer++)
+                                {
+                                    <option value="@signer"
+                                            selected="@(signer == 1)">
+                                        Signer @signer
+                                    </option>
+                                }
+
+                            </select>
+
+                            <div class="form-text">
+                                New fields will automatically be assigned
+                                to this signer.
+                            </div>
+                        </div>
+
+                    </div>
+                </div>
+
+                <!-- SELECTED FIELD SETTINGS -->
+
+                <div class="card shadow-sm">
+
+                    <div class="card-header">
+                        <strong>Selected Field</strong>
+                    </div>
+
+                    <div class="card-body">
+
+                        <div id="noSelection"
+                             class="text-muted small">
+                            Select a field on the PDF to edit its settings.
+                        </div>
+
+                        <div id="fieldSettings" style="display:none;">
+
+                            <div class="mb-3">
+                                <label for="fieldName" class="form-label">
+                                    Field Name
+                                </label>
+
+                                <input type="text"
+                                       id="fieldName"
+                                       class="form-control"
+                                       maxlength="100" />
+                            </div>
+
+                            <div class="mb-3">
+                                <label for="fieldType" class="form-label">
+                                    Field Type
+                                </label>
+
+                                <input type="text"
+                                       id="fieldType"
+                                       class="form-control"
+                                       readonly />
+                            </div>
+
+                            <div class="mb-3">
+                                <label for="signerNumber" class="form-label">
+                                    Assign to Signer
+                                </label>
+
+                                <select id="signerNumber"
+                                        class="form-select">
+
+                                    @for (var signer = 1; signer <= 10; signer++)
+                                    {
+                                        <option value="@signer">
+                                            Signer @signer
+                                        </option>
+                                    }
+
+                                </select>
+                            </div>
+
+                            <div class="alert alert-light border small py-2">
+                                <strong>Assigned signer:</strong>
+                                <span id="selectedFieldSignerDisplay">
+                                    Signer 1
+                                </span>
+                            </div>
+
+                            <div class="mb-3">
+                                <label for="fieldPage" class="form-label">
+                                    Page Number
+                                </label>
+
+                                <input type="text"
+                                       id="fieldPage"
+                                       class="form-control"
+                                       readonly />
+                            </div>
+
+                            <hr />
+
+                            <div class="mb-3">
+                                <strong class="small">
+                                    Position and Size
+                                </strong>
+
+                                <p class="small text-muted mb-2">
+                                    Values are percentages of the visible PDF page.
+                                </p>
+                            </div>
+
+                            <div class="row g-2">
+
+                                <div class="col-6">
+                                    <label for="fieldX" class="form-label">
+                                        Left (%)
+                                    </label>
+
+                                    <input type="number"
+                                           id="fieldX"
+                                           class="form-control"
+                                           min="0"
+                                           max="100"
+                                           step="0.1" />
+                                </div>
+
+                                <div class="col-6">
+                                    <label for="fieldY" class="form-label">
+                                        Top (%)
+                                    </label>
+
+                                    <input type="number"
+                                           id="fieldY"
+                                           class="form-control"
+                                           min="0"
+                                           max="100"
+                                           step="0.1" />
+                                </div>
+
+                                <div class="col-6">
+                                    <label for="fieldWidth" class="form-label">
+                                        Width (%)
+                                    </label>
+
+                                    <input type="number"
+                                           id="fieldWidth"
+                                           class="form-control"
+                                           min="3"
+                                           max="100"
+                                           step="0.1" />
+                                </div>
+
+                                <div class="col-6">
+                                    <label for="fieldHeight" class="form-label">
+                                        Height (%)
+                                    </label>
+
+                                    <input type="number"
+                                           id="fieldHeight"
+                                           class="form-control"
+                                           min="2"
+                                           max="100"
+                                           step="0.1" />
+                                </div>
+
+                            </div>
+
+                            <div class="form-text mb-3">
+                                You can also drag the red corner handle
+                                to resize the field.
+                            </div>
+
+                            <div class="form-check mb-3">
+                                <input type="checkbox"
+                                       id="fieldRequired"
+                                       class="form-check-input"
+                                       checked />
+
+                                <label class="form-check-label"
+                                       for="fieldRequired">
+                                    Required field
+                                </label>
+                            </div>
+
+                            <button type="button"
+                                    id="deleteField"
+                                    class="btn btn-outline-danger btn-sm w-100">
+
+                                <i class="bi bi-trash me-1"></i>
+                                Delete Field
+                            </button>
+
+                        </div>
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- PDF VIEWER -->
+
+            <div class="col-xl-8 col-lg-6">
+
+                <div class="card shadow-sm">
+
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <strong>PDF Document</strong>
+
+                        <span id="pageCount" class="badge bg-secondary">
+                            Loading PDF...
+                        </span>
+                    </div>
+
+                    <div class="card-body bg-light">
+
+                        <div id="pdfLoading" class="text-center py-5">
+
+                            <div class="spinner-border text-primary mb-3"
+                                 role="status">
+                                <span class="visually-hidden">Loading...</span>
+                            </div>
+
+                            <div>Loading PDF document...</div>
+                        </div>
+
+                        <div id="pdfError"
+                             class="alert alert-danger"
+                             style="display:none;"
+                             role="alert">
+                        </div>
+
+                        <div id="pdfPages"
+                             class="d-flex flex-column align-items-center gap-4">
+                        </div>
+
+                    </div>
+                </div>
+
+            </div>
+
+            <!-- LAYOUT SUMMARY -->
+
+            <div class="col-xl-2 col-lg-3">
+
+                <div class="card shadow-sm">
+
+                    <div class="card-header">
+                        <strong>Layout Summary</strong>
+                    </div>
+
+                    <div class="card-body">
+
+                        <div class="mb-3">
+                            <div class="text-muted small">Template</div>
+
+                            <div class="fw-semibold text-break">
+                                @layout.TemplateName
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <div class="text-muted small">PDF Pages</div>
+
+                            <div class="fw-semibold" id="summaryPages">
+                                Loading...
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <div class="text-muted small">Configured Fields</div>
+
+                            <div class="fw-semibold" id="summaryFields">
+                                0
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <div class="text-muted small">Required Fields</div>
+
+                            <div class="fw-semibold" id="summaryRequired">
+                                0
+                            </div>
+                        </div>
+
+                        <div class="mb-3">
+                            <div class="text-muted small">Assigned Signers</div>
+
+                            <div class="fw-semibold" id="summarySigners">
+                                None
+                            </div>
+                        </div>
+
+                        <hr />
+
+                        <div class="mb-3">
+                            <div class="text-muted small">
+                                Signature Fields by Signer
+                            </div>
+
+                            <div class="small fw-semibold"
+                                 id="summarySignatureAssignments">
+                                No signature fields configured.
+                            </div>
+                        </div>
+
+                        <hr />
+
+                        <div class="small text-muted">
+                            Field positions and dimensions are stored as
+                            normalized coordinates between 0 and 1.
+
+                            Page rotation, MediaBox and CropBox boundaries
+                            are stored separately so that the signing
+                            service can convert the coordinates into
+                            Adobe Sign's coordinate system.
+                        </div>
+
+                    </div>
+                </div>
+
+            </div>
+
+        </div>
+    </div>
+
+    <!-- SAVE FORM -->
+
+    <form method="post"
+          asp-page-handler="Save"
+          id="layoutForm">
+
+        @Html.AntiForgeryToken()
+
+        <input type="hidden"
+               name="id"
+               value="@layout.Id" />
+
+        <input type="hidden" asp-for="ReturnUrl" />
+
+        <input type="hidden" asp-for="ReturnToken" />
+
+        <input type="hidden"
+               name="pagesJson"
+               id="pagesJson" />
+
+        <input type="hidden"
+               name="fieldsJson"
+               id="fieldsJson" />
+
+    </form>
+
+    <!-- DESIGNER STYLES -->
+
+    <style>
+
+        #pdfPages {
+            overflow-x: auto;
+            padding: 10px;
+            width: 100%;
+        }
+
+        .pdf-page {
+            position: relative;
+            background: white;
+            box-shadow: 0 2px 8px rgba(0,0,0,.18);
+            margin-bottom: 10px;
+        }
+
+            .pdf-page canvas {
+                display: block;
+            }
+
+        .pdf-overlay {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+        }
+
+        .layout-field {
+            position: absolute;
+            box-sizing: border-box;
+            border: 2px solid #0d6efd;
+            background: rgba(13,110,253,.13);
+            color: #084298;
+            font-size: 12px;
+            font-weight: 600;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            overflow: visible;
+            cursor: move;
+            user-select: none;
+            min-width: 25px;
+            min-height: 18px;
+            padding: 2px;
+            touch-action: none;
+        }
+
+            .layout-field.selected {
+                border: 2px solid #dc3545;
+                background: rgba(220,53,69,.18);
+                z-index: 10;
+            }
+
+        .layout-field-signer {
+            display: block;
+            font-size: 10px;
+            font-weight: 700;
+            margin-left: 3px;
+            white-space: nowrap;
+        }
+
+        .field-resize-handle {
+            position: absolute;
+            width: 12px;
+            height: 12px;
+            right: -6px;
+            bottom: -6px;
+            background: #dc3545;
+            border: 2px solid white;
+            border-radius: 2px;
+            cursor: nwse-resize;
+            z-index: 20;
+            touch-action: none;
+        }
+
+            .field-resize-handle:hover {
+                background: #a71d2a;
+            }
+
+        .field-tool.active {
+            background: #0d6efd;
+            color: white;
+        }
+
+        .field-tool {
+            text-align: left;
+        }
+
+        .pdf-page-label {
+            background: #343a40;
+            color: white;
+            padding: 5px 10px;
+            font-size: 12px;
+        }
+
+        #pdfError {
+            white-space: pre-wrap;
+        }
+
+    </style>
+
+    <!-- PDF.JS AND PDF-LIB DESIGNER SCRIPT -->
+
+    <script type="module">
+
+        import * as pdfjsLib from
+            "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs";
+
+        import { PDFDocument } from
+            "https://cdn.jsdelivr.net/npm/pdf-lib@1.17.1/+esm";
+
+        pdfjsLib.GlobalWorkerOptions.workerSrc =
+            "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs";
+
+        // -------------------------------------------------
+        // ELEMENT REFERENCES
+        // -------------------------------------------------
+
+        const pdfUrl = @Html.Raw(serializedPdfUrl);
+
+        const returnToSigningPage =
+                    @Html.Raw(serializedReturnToSigningPage);
+
+        const pdfPagesContainer =
+            document.getElementById("pdfPages");
+
+        const loadingElement =
+            document.getElementById("pdfLoading");
+
+        const errorElement =
+            document.getElementById("pdfError");
+
+        const pageCountElement =
+            document.getElementById("pageCount");
+
+        const pagesJsonInput =
+            document.getElementById("pagesJson");
+
+        const fieldsJsonInput =
+            document.getElementById("fieldsJson");
+
+        const layoutForm =
+            document.getElementById("layoutForm");
+
+        const saveButton =
+            document.getElementById("saveLayoutButton");
+
+        const geometryWarning =
+            document.getElementById("geometryWarning");
+
+        const confirmGeometryChange =
+            document.getElementById("confirmGeometryChange");
+
+        const fieldNameInput =
+            document.getElementById("fieldName");
+
+        const fieldTypeInput =
+            document.getElementById("fieldType");
+
+        const signerNumberInput =
+            document.getElementById("signerNumber");
+
+        const newFieldSignerNumberInput =
+            document.getElementById("newFieldSignerNumber");
+
+        const selectedFieldSignerDisplay =
+            document.getElementById("selectedFieldSignerDisplay");
+
+        const fieldPageInput =
+            document.getElementById("fieldPage");
+
+        const fieldRequiredInput =
+            document.getElementById("fieldRequired");
+
+        const fieldXInput =
+            document.getElementById("fieldX");
+
+        const fieldYInput =
+            document.getElementById("fieldY");
+
+        const fieldWidthInput =
+            document.getElementById("fieldWidth");
+
+        const fieldHeightInput =
+            document.getElementById("fieldHeight");
+
+        // -------------------------------------------------
+        // CONSTANTS
+        // -------------------------------------------------
+
+        const allowedFieldTypes = [
+            "Signature",
+            "Initials",
+            "Name",
+            "Date",
+            "Text",
+            "Checkbox"
+        ];
+
+        const minimumFieldWidth = 0.03;
+        const minimumFieldHeight = 0.02;
+
+        const maximumFields = 500;
+        const maximumPages = 500;
+
+        const maximumPageDimension = 100000;
+
+        // Geometry comparison tolerance in PDF points.
+        const geometryTolerance = 0.01;
+
+        // -------------------------------------------------
+        // STATE
+        // -------------------------------------------------
+
+        let pdfDocument = null;
+
+        let pdfMetadataDocument = null;
+
+        let pageInformation = [];
+
+        let savedPageInformation =
+                    @Html.Raw(serializedPages);
+
+        let fields =
+                    @Html.Raw(serializedFields);
+
+        let activeFieldType = null;
+
+        let selectedFieldIndex = -1;
+
+        // New fields use this signer number by default.
+        let newFieldSignerNumber = 1;
+
+        let geometryHasChanged = false;
+
+        // -------------------------------------------------
+        // CLIENT ID
+        // -------------------------------------------------
+
+        function createClientId() {
+
+            if (
+                globalThis.crypto &&
+                typeof globalThis.crypto.randomUUID === "function"
+            ) {
+                return globalThis.crypto.randomUUID();
+            }
+
+            return "field-" +
+                Date.now().toString(36) + "-" +
+                Math.random().toString(36).substring(2);
+        }
+
+        // -------------------------------------------------
+        // CLAMP
+        // -------------------------------------------------
+
+        function clamp(value, minimum, maximum) {
+
+            return Math.max(
+                minimum,
+                Math.min(maximum, value)
+            );
+        }
+
+        // -------------------------------------------------
+        // NORMALISE ROTATION
+        // -------------------------------------------------
+
+        function normalizeRotation(rotation) {
+
+            const value = Number(rotation);
+
+            if (!Number.isFinite(value)) {
+                throw new Error(
+                    "The PDF contains an invalid page rotation."
+                );
+            }
+
+            const normalized =
+                ((value % 360) + 360) % 360;
+
+            if (![0, 90, 180, 270].includes(normalized)) {
+                throw new Error(
+                    "The PDF contains an unsupported page rotation: " +
+                    normalized
+                );
+            }
+
+            return normalized;
+        }
+
+        // -------------------------------------------------
+        // CONVERT PDF BOX TO POINTS
+        // -------------------------------------------------
+
+        // PDF page-box coordinates are expressed in PDF user-space
+        // units. UserUnit specifies the size of one user-space unit
+        // relative to 1/72 inch.
+        //
+        // All persisted page-box coordinates are converted to points.
+
+        function convertPdfBoxToPoints(
+            box,
+            userUnit,
+            boxName,
+            pageNumber
+        ) {
+
+            if (!box) {
+                throw new Error(
+                    "The " + boxName +
+                    " could not be read on page " +
+                    pageNumber + "."
+                );
+            }
+
+            const x = Number(box.x);
+            const y = Number(box.y);
+            const width = Number(box.width);
+            const height = Number(box.height);
+
+            if (
+                !Number.isFinite(x) ||
+                !Number.isFinite(y) ||
+                !Number.isFinite(width) ||
+                !Number.isFinite(height) ||
+                width <= 0 ||
+                height <= 0 ||
+                !Number.isFinite(userUnit) ||
+                userUnit <= 0
+            ) {
+                throw new Error(
+                    "The " + boxName +
+                    " contains invalid coordinates on page " +
+                    pageNumber + "."
+                );
+            }
+
+            const result = {
+
+                left: x * userUnit,
+
+                bottom: y * userUnit,
+
+                right: (x + width) * userUnit,
+
+                top: (y + height) * userUnit
+
+            };
+
+            const values = [
+                result.left,
+                result.bottom,
+                result.right,
+                result.top
+            ];
+
+            if (
+                !values.every(Number.isFinite) ||
+                result.right <= result.left ||
+                result.top <= result.bottom ||
+                result.right - result.left > maximumPageDimension ||
+                result.top - result.bottom > maximumPageDimension
+            ) {
+                throw new Error(
+                    "The " + boxName +
+                    " has invalid dimensions on page " +
+                    pageNumber + "."
+                );
+            }
+
+            return result;
+        }
+
+        // -------------------------------------------------
+        // VALIDATE CROPBOX WITHIN MEDIABOX
+        // -------------------------------------------------
+
+        function validateCropBoxWithinMediaBox(
+            mediaBox,
+            cropBox,
+            pageNumber
+        ) {
+
+            if (
+                cropBox.left < mediaBox.left - geometryTolerance ||
+                cropBox.bottom < mediaBox.bottom - geometryTolerance ||
+                cropBox.right > mediaBox.right + geometryTolerance ||
+                cropBox.top > mediaBox.top + geometryTolerance
+            ) {
+                throw new Error(
+                    "The CropBox on page " +
+                    pageNumber +
+                    " is outside its MediaBox. " +
+                    "Correct the PDF page boundaries before configuring fields."
+                );
+            }
+        }
+
+        // -------------------------------------------------
+        // CHECK PDF.JS VISIBLE PAGE AGAINST PDF BOXES
+        // -------------------------------------------------
+
+        function validateVisiblePageBox(
+            pdfPage,
+            mediaBox,
+            cropBox,
+            userUnit,
+            pageNumber
+        ) {
+
+            const viewBox =
+                Array.from(pdfPage.view || []).map(Number);
+
+            if (
+                viewBox.length !== 4 ||
+                !viewBox.every(Number.isFinite)
+            ) {
+                throw new Error(
+                    "PDF.js could not determine the visible page boundaries for page " +
+                    pageNumber + "."
+                );
+            }
+
+            const visibleBox = {
+
+                left: Math.max(
+                    mediaBox.left,
+                    cropBox.left
+                ),
+
+                bottom: Math.max(
+                    mediaBox.bottom,
+                    cropBox.bottom
+                ),
+
+                right: Math.min(
+                    mediaBox.right,
+                    cropBox.right
+                ),
+
+                top: Math.min(
+                    mediaBox.top,
+                    cropBox.top
+                )
+            };
+
+            if (
+                visibleBox.right <= visibleBox.left ||
+                visibleBox.top <= visibleBox.bottom
+            ) {
+                throw new Error(
+                    "The visible CropBox on page " +
+                    pageNumber +
+                    " has invalid dimensions."
+                );
+            }
+
+            const expectedView = [
+                visibleBox.left,
+                visibleBox.bottom,
+                visibleBox.right,
+                visibleBox.top
+            ];
+
+            const actualView = viewBox.map(
+                value => value * userUnit
+            );
+
+            for (let i = 0; i < 4; i++) {
+
+                if (
+                    Math.abs(
+                        expectedView[i] - actualView[i]
+                    ) > geometryTolerance
+                ) {
+                    throw new Error(
+                        "The PDF page boundaries reported by PDF.js and the PDF metadata reader do not match on page " +
+                        pageNumber +
+                        ". The PDF may contain unsupported or inconsistent page boxes."
+                    );
+                }
+            }
+
+            return visibleBox;
+        }
+
+        // -------------------------------------------------
+        // NORMALISE EXISTING FIELDS
+        // -------------------------------------------------
+
+        fields = Array.isArray(fields) ? fields : [];
+
+        if (fields.length > maximumFields) {
+            throw new Error(
+                "The layout contains more fields than the designer supports."
+            );
+        }
+
+        fields = fields.map(field => {
+
+            const rawWidth = Number(field.width);
+            const rawHeight = Number(field.height);
+
+            const width = clamp(
+                Number.isFinite(rawWidth) && rawWidth > 0
+                    ? rawWidth
+                    : 0.18,
+                minimumFieldWidth,
+                1
+            );
+
+            const height = clamp(
+                Number.isFinite(rawHeight) && rawHeight > 0
+                    ? rawHeight
+                    : 0.045,
+                minimumFieldHeight,
+                1
+            );
+
+            const rawX = Number(field.x);
+            const rawY = Number(field.y);
+
+            const rawSignerNumber =
+                Number(field.signerNumber);
+
+            const signerNumber =
+                Number.isInteger(rawSignerNumber) &&
+                    rawSignerNumber >= 1 &&
+                    rawSignerNumber <= 10
+                    ? rawSignerNumber
+                    : 1;
+
+            return {
+
+                ...field,
+
+                clientId: createClientId(),
+
+                fieldName:
+                    String(field.fieldName || ""),
+
+                fieldType:
+                    String(field.fieldType || ""),
+
+                signerNumber: signerNumber,
+
+                pageNumber:
+                    Number(field.pageNumber) || 1,
+
+                x:
+                    clamp(
+                        Number.isFinite(rawX) ? rawX : 0,
+                        0,
+                        1 - width
+                    ),
+
+                y:
+                    clamp(
+                        Number.isFinite(rawY) ? rawY : 0,
+                        0,
+                        1 - height
+                    ),
+
+                width: width,
+
+                height: height,
+
+                isRequired:
+                    Boolean(field.isRequired)
+            };
+        });
+
+        // -------------------------------------------------
+        // UPDATE THE NEW-FIELD DEFAULT SIGNER
+        // -------------------------------------------------
+
+        function setNewFieldSigner(signerNumber) {
+
+            const value = Number(signerNumber);
+
+            if (
+                !Number.isInteger(value) ||
+                value < 1 ||
+                value > 10
+            ) {
+                return;
+            }
+
+            newFieldSignerNumber = value;
+
+            newFieldSignerNumberInput.value =
+                String(value);
+        }
+
+        newFieldSignerNumberInput.addEventListener(
+            "change",
+            event => {
+
+                const value = Number(event.target.value);
+
+                if (
+                    !Number.isInteger(value) ||
+                    value < 1 ||
+                    value > 10
+                ) {
+                    alert(
+                        "Please select a valid signer."
+                    );
+
+                    event.target.value =
+                        String(newFieldSignerNumber);
+
+                    return;
+                }
+
+                setNewFieldSigner(value);
+
+                updateSummary();
+            }
+        );
+
+        // -------------------------------------------------
+        // INITIALISE PDF
+        // -------------------------------------------------
+
+        async function loadPdf() {
+
+            try {
+
+                if (!pdfUrl) {
+                    throw new Error(
+                        "The PDF URL could not be generated."
+                    );
+                }
+
+                const response = await fetch(
+                    pdfUrl,
+                    {
+                        credentials: "same-origin",
+                        cache: "no-store"
+                    }
+                );
+
+                if (!response.ok) {
+                    throw new Error(
+                        "The PDF server returned HTTP " +
+                        response.status + "."
+                    );
+                }
+
+                const pdfBytes =
+                    new Uint8Array(
+                        await response.arrayBuffer()
+                    );
+
+                if (pdfBytes.length === 0) {
+                    throw new Error(
+                        "The PDF file is empty."
+                    );
+                }
+
+                // LOAD PDF.JS
+
+                // Use a separate copy because PDF.js may transfer
+                // its input buffer to its worker.
+
+                const loadingTask =
+                    pdfjsLib.getDocument({
+                        data: pdfBytes.slice()
+                    });
+
+                pdfDocument =
+                    await loadingTask.promise;
+
+                // LOAD PDF-LIB
+
+                pdfMetadataDocument =
+                    await PDFDocument.load(
+                        pdfBytes.slice()
+                    );
+
+                if (
+                    pdfMetadataDocument.getPageCount() !==
+                    pdfDocument.numPages
+                ) {
+                    throw new Error(
+                        "The PDF metadata reader and PDF.js reported different page counts."
+                    );
+                }
+
+                if (
+                    !Number.isInteger(pdfDocument.numPages) ||
+                    pdfDocument.numPages < 1 ||
+                    pdfDocument.numPages > maximumPages
+                ) {
+                    throw new Error(
+                        "The PDF contains an unsupported number of pages."
+                    );
+                }
+
+                pageCountElement.textContent =
+                    pdfDocument.numPages + " pages";
+
+                document.getElementById("summaryPages").textContent =
+                    pdfDocument.numPages;
+
+                // RENDER ALL PAGES
+
+                for (
+                    let pageNumber = 1;
+                    pageNumber <= pdfDocument.numPages;
+                    pageNumber++
+                ) {
+                    await renderPage(pageNumber);
+                }
+
+                loadingElement.style.display = "none";
+
+                checkSavedPageGeometry();
+
+                drawFields();
+
+                updateSummary();
+
+                updateSettings();
+
+                saveButton.disabled = false;
+
+            }
+            catch (error) {
+
+                console.error(
+                    "PDF loading failed:",
+                    error
+                );
+
+                loadingElement.style.display = "none";
+
+                errorElement.style.display = "block";
+
+                errorElement.textContent =
+                    "Unable to load the PDF. Please check that the stored PDF exists, that you have access to it, and that the PDF.js and PDF metadata services are reachable. If the PDF is encrypted or contains unsupported page structures, it may need to be saved as an unencrypted PDF. Details: " +
+                    (error?.message || "Unknown error");
+
+                pageCountElement.textContent =
+                    "PDF unavailable";
+
+                saveButton.disabled = true;
+            }
+        }
+
+        // -------------------------------------------------
+        // RENDER PDF PAGE AND CAPTURE GEOMETRY
+        // -------------------------------------------------
+
+        async function renderPage(pageNumber) {
+
+            const page =
+                await pdfDocument.getPage(pageNumber);
+
+            const metadataPages =
+                pdfMetadataDocument.getPages();
+
+            const metadataPage =
+                metadataPages[pageNumber - 1];
+
+            if (!metadataPage) {
+                throw new Error(
+                    "PDF metadata is missing for page " +
+                    pageNumber + "."
+                );
+            }
+
+            // 1. ROTATION
+
+            const rotation =
+                normalizeRotation(page.rotate);
+
+            // 2. USER UNIT
+
+            const userUnit =
+                Number(page.userUnit);
+
+            if (
+                !Number.isFinite(userUnit) ||
+                userUnit <= 0
+            ) {
+                throw new Error(
+                    "Invalid PDF user unit on page " +
+                    pageNumber + "."
+                );
+            }
+
+            // 3. ORIGINAL MEDIABOX
+
+            const rawMediaBox =
+                metadataPage.getMediaBox();
+
+            const mediaBox =
+                convertPdfBoxToPoints(
+                    rawMediaBox,
+                    userUnit,
+                    "MediaBox",
+                    pageNumber
+                );
+
+            // 4. ORIGINAL CROPBOX
+
+            const rawCropBox =
+                metadataPage.getCropBox();
+
+            const cropBox =
+                convertPdfBoxToPoints(
+                    rawCropBox,
+                    userUnit,
+                    "CropBox",
+                    pageNumber
+                );
+
+            validateCropBoxWithinMediaBox(
+                mediaBox,
+                cropBox,
+                pageNumber
+            );
+
+            // 5. EFFECTIVE VISIBLE PAGE BOUNDARIES
+
+            const visibleBox =
+                validateVisiblePageBox(
+                    page,
+                    mediaBox,
+                    cropBox,
+                    userUnit,
+                    pageNumber
+                );
+
+            const visibleWidth =
+                visibleBox.right - visibleBox.left;
+
+            const visibleHeight =
+                visibleBox.top - visibleBox.bottom;
+
+            // 6. RENDERED PAGE DIMENSIONS
+
+            const originalViewport =
+                page.getViewport({
+                    scale: 1,
+                    rotation: rotation
+                });
+
+            const expectedWidth =
+                rotation === 90 || rotation === 270
+                    ? visibleHeight
+                    : visibleWidth;
+
+            const expectedHeight =
+                rotation === 90 || rotation === 270
+                    ? visibleWidth
+                    : visibleHeight;
+
+            if (
+                Math.abs(
+                    originalViewport.width - expectedWidth
+                ) > geometryTolerance ||
+                Math.abs(
+                    originalViewport.height - expectedHeight
+                ) > geometryTolerance
+            ) {
+                throw new Error(
+                    "The rendered page dimensions do not match the saved PDF page boxes on page " +
+                    pageNumber + "."
+                );
+            }
+
+            // 7. RENDER CANVAS
+
+            const scale = 1.25;
+
+            const viewport =
+                page.getViewport({
+                    scale: scale,
+                    rotation: rotation
+                });
+
+            const wrapper =
+                document.createElement("div");
+
+            wrapper.className = "pdf-page";
+
+            wrapper.style.width =
+                viewport.width + "px";
+
+            wrapper.style.height =
+                viewport.height + "px";
+
+            const label =
+                document.createElement("div");
+
+            label.className = "pdf-page-label";
+
+            label.textContent =
+                "Page " + pageNumber +
+                " (" + rotation + "°)";
+
+            const canvas =
+                document.createElement("canvas");
+
+            canvas.width =
+                Math.ceil(viewport.width);
+
+            canvas.height =
+                Math.ceil(viewport.height);
+
+            canvas.style.width =
+                viewport.width + "px";
+
+            canvas.style.height =
+                viewport.height + "px";
+
+            const context =
+                canvas.getContext("2d");
+
+            if (!context) {
+                throw new Error(
+                    "Unable to create PDF canvas."
+                );
+            }
+
+            await page.render({
+                canvasContext: context,
+                viewport: viewport
+            }).promise;
+
+            const overlay =
+                document.createElement("div");
+
+            overlay.className = "pdf-overlay";
+
+            overlay.dataset.pageNumber =
+                String(pageNumber);
+
+            wrapper.appendChild(canvas);
+
+            wrapper.appendChild(overlay);
+
+            const pageContainer =
+                document.createElement("div");
+
+            pageContainer.appendChild(label);
+
+            pageContainer.appendChild(wrapper);
+
+            pdfPagesContainer.appendChild(pageContainer);
+
+            // 8. STORE PAGE GEOMETRY
+
+            pageInformation.push({
+
+                pageNumber: pageNumber,
+
+                pageWidth: originalViewport.width,
+
+                pageHeight: originalViewport.height,
+
+                measurementUnit: "Points",
+
+                rotation: rotation,
+
+                mediaBoxLeft: mediaBox.left,
+
+                mediaBoxBottom: mediaBox.bottom,
+
+                mediaBoxRight: mediaBox.right,
+
+                mediaBoxTop: mediaBox.top,
+
+                cropBoxLeft: cropBox.left,
+
+                cropBoxBottom: cropBox.bottom,
+
+                cropBoxRight: cropBox.right,
+
+                cropBoxTop: cropBox.top
+
+            });
+
+            setupOverlay(
+                overlay,
+                pageNumber
+            );
+        }
+
+        // -------------------------------------------------
+        // CHECK WHETHER A SAVED BOX EXISTS
+        // -------------------------------------------------
+
+        function hasStoredBox(page, prefix) {
+
+            if (!page) {
+                return false;
+            }
+
+            const values = [
+
+                Number(page[prefix + "Left"]),
+
+                Number(page[prefix + "Bottom"]),
+
+                Number(page[prefix + "Right"]),
+
+                Number(page[prefix + "Top"])
+
+            ];
+
+            if (!values.every(Number.isFinite)) {
+                return false;
+            }
+
+            const [left, bottom, right, top] = values;
+
+            return right > left && top > bottom;
+        }
+
+        // -------------------------------------------------
+        // COMPARE PAGE BOXES
+        // -------------------------------------------------
+
+        function pageBoxesMatch(saved, current, prefix) {
+
+            const properties = [
+                "Left",
+                "Bottom",
+                "Right",
+                "Top"
+            ];
+
+            for (const suffix of properties) {
+
+                const property =
+                    prefix + suffix;
+
+                const savedValue =
+                    Number(saved[property]);
+
+                const currentValue =
+                    Number(current[property]);
+
+                if (
+                    !Number.isFinite(savedValue) ||
+                    !Number.isFinite(currentValue)
+                ) {
+                    return false;
+                }
+
+                if (
+                    Math.abs(
+                        savedValue - currentValue
+                    ) > geometryTolerance
+                ) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        // -------------------------------------------------
+        // CHECK SAVED PDF GEOMETRY
+        // -------------------------------------------------
+
+        function checkSavedPageGeometry() {
+
+            geometryHasChanged = false;
+
+            if (
+                !Array.isArray(savedPageInformation) ||
+                savedPageInformation.length === 0
+            ) {
+                // First-time configuration.
+                return;
+            }
+
+            if (
+                savedPageInformation.length !==
+                pageInformation.length
+            ) {
+                geometryHasChanged = true;
+            }
+            else {
+
+                for (
+                    let i = 0;
+                    i < pageInformation.length;
+                    i++
+                ) {
+
+                    const current =
+                        pageInformation[i];
+
+                    const saved =
+                        savedPageInformation[i];
+
+                    if (!saved) {
+                        geometryHasChanged = true;
+                        break;
+                    }
+
+                    // PAGE NUMBER
+
+                    if (
+                        Number(saved.pageNumber) !==
+                        Number(current.pageNumber)
+                    ) {
+                        geometryHasChanged = true;
+                        break;
+                    }
+
+                    // PAGE DIMENSIONS
+
+                    const savedWidth =
+                        Number(saved.pageWidth);
+
+                    const savedHeight =
+                        Number(saved.pageHeight);
+
+                    if (
+                        !Number.isFinite(savedWidth) ||
+                        !Number.isFinite(savedHeight) ||
+                        Math.abs(
+                            savedWidth - current.pageWidth
+                        ) > geometryTolerance ||
+                        Math.abs(
+                            savedHeight - current.pageHeight
+                        ) > geometryTolerance
+                    ) {
+                        geometryHasChanged = true;
+                        break;
+                    }
+
+                    // PAGE ROTATION
+
+                    if (
+                        saved.rotation === undefined ||
+                        Number(saved.rotation) !==
+                        Number(current.rotation)
+                    ) {
+                        geometryHasChanged = true;
+                        break;
+                    }
+
+                    // MEDIABOX
+
+                    if (!hasStoredBox(saved, "mediaBox")) {
+                        geometryHasChanged = true;
+                        break;
+                    }
+
+                    if (
+                        !pageBoxesMatch(
+                            saved,
+                            current,
+                            "mediaBox"
+                        )
+                    ) {
+                        geometryHasChanged = true;
+                        break;
+                    }
+
+                    // CROPBOX
+
+                    if (!hasStoredBox(saved, "cropBox")) {
+                        geometryHasChanged = true;
+                        break;
+                    }
+
+                    if (
+                        !pageBoxesMatch(
+                            saved,
+                            current,
+                            "cropBox"
+                        )
+                    ) {
+                        geometryHasChanged = true;
+                        break;
+                    }
+                }
+            }
+
+            if (geometryHasChanged) {
+                geometryWarning.style.display = "block";
+            }
+        }
+
+        // -------------------------------------------------
+        // FIELD TOOLBAR
+        // -------------------------------------------------
+
+        document.querySelectorAll(".field-tool").forEach(button => {
+
+            button.addEventListener("click", () => {
+
+                activeFieldType =
+                    button.dataset.type;
+
+                document.querySelectorAll(".field-tool")
+                    .forEach(item =>
+                        item.classList.remove("active")
+                    );
+
+                button.classList.add("active");
+            });
+
+            button.addEventListener("dragstart", event => {
+
+                activeFieldType =
+                    button.dataset.type;
+
+                event.dataTransfer.setData(
+                    "fieldType",
+                    activeFieldType
+                );
+
+                event.dataTransfer.effectAllowed =
+                    "copy";
+            });
+        });
+
+        // -------------------------------------------------
+        // PDF OVERLAY CLICK AND DROP
+        // -------------------------------------------------
+
+        function setupOverlay(overlay, pageNumber) {
+
+            overlay.addEventListener("dragover", event => {
+
+                event.preventDefault();
+
+                event.dataTransfer.dropEffect = "copy";
+            });
+
+            overlay.addEventListener("drop", event => {
+
+                event.preventDefault();
+
+                const rect =
+                    overlay.getBoundingClientRect();
+
+                if (
+                    rect.width <= 0 ||
+                    rect.height <= 0
+                ) {
+                    return;
+                }
+
+                const x = clamp(
+                    (event.clientX - rect.left) / rect.width,
+                    0,
+                    1
+                );
+
+                const y = clamp(
+                    (event.clientY - rect.top) / rect.height,
+                    0,
+                    1
+                );
+
+                const fieldType =
+                    event.dataTransfer.getData("fieldType") ||
+                    activeFieldType;
+
+                if (fieldType) {
+                    addField(
+                        fieldType,
+                        pageNumber,
+                        x,
+                        y
+                    );
+                }
+            });
+
+            overlay.addEventListener("click", event => {
+
+                if (!activeFieldType) {
+                    return;
+                }
+
+                const rect =
+                    overlay.getBoundingClientRect();
+
+                if (
+                    rect.width <= 0 ||
+                    rect.height <= 0
+                ) {
+                    return;
+                }
+
+                const x =
+                    (event.clientX - rect.left) / rect.width;
+
+                const y =
+                    (event.clientY - rect.top) / rect.height;
+
+                addField(
+                    activeFieldType,
+                    pageNumber,
+                    x,
+                    y
+                );
+            });
+        }
+
+        // -------------------------------------------------
+        // ADD FIELD
+        // -------------------------------------------------
+
+        function addField(type, pageNumber, x, y) {
+
+            if (!allowedFieldTypes.includes(type)) {
+                return;
+            }
+
+            if (fields.length >= maximumFields) {
+
+                alert(
+                    "A maximum of " + maximumFields +
+                    " fields can be configured."
+                );
+
+                return;
+            }
+
+            const count =
+                fields.filter(field =>
+                    field.fieldType === type
+                ).length + 1;
+
+            const width =
+                type === "Signature" ? 0.24 :
+                    type === "Initials" ? 0.12 :
+                        type === "Checkbox" ? 0.05 :
+                            type === "Date" ? 0.15 :
+                                type === "Name" ? 0.20 :
+                                    0.22;
+
+            const height =
+                type === "Signature" ? 0.065 :
+                    type === "Initials" ? 0.045 :
+                        type === "Checkbox" ? 0.05 :
+                            0.045;
+
+            // IMPORTANT:
+            // Assign the field to the selected default signer.
+            // This is not always Signer 1.
+
+            const field = {
+
+                clientId: createClientId(),
+
+                fieldName:
+                    type + " " + count,
+
+                fieldType:
+                    type,
+
+                signerNumber:
+                    newFieldSignerNumber,
+
+                pageNumber: pageNumber,
+
+                x: clamp(
+                    x - width / 2,
+                    0,
+                    1 - width
+                ),
+
+                y: clamp(
+                    y - height / 2,
+                    0,
+                    1 - height
+                ),
+
+                width: width,
+
+                height: height,
+
+                isRequired: true
+            };
+
+            fields.push(field);
+
+            selectedFieldIndex =
+                fields.length - 1;
+
+            activeFieldType = null;
+
+            document.querySelectorAll(".field-tool")
+                .forEach(item =>
+                    item.classList.remove("active")
+                );
+
+            drawFields();
+
+            updateSettings();
+
+            updateSummary();
+        }
+
+        // -------------------------------------------------
+        // DRAW ALL FIELDS
+        // -------------------------------------------------
+
+        function drawFields() {
+
+            document.querySelectorAll(".pdf-overlay")
+                .forEach(overlay => {
+
+                    overlay.replaceChildren();
+
+                    const pageNumber =
+                        Number(overlay.dataset.pageNumber);
+
+                    fields.forEach((field, index) => {
+
+                        if (
+                            Number(field.pageNumber) !== pageNumber
+                        ) {
+                            return;
+                        }
+
+                        const element =
+                            document.createElement("div");
+
+                        element.className = "layout-field";
+
+                        if (index === selectedFieldIndex) {
+                            element.classList.add("selected");
+                        }
+
+                        updateFieldElementPosition(
+                            element,
+                            field
+                        );
+
+                        // Display the assigned signer directly on the PDF.
+                        // This makes it easy to see whether a field belongs
+                        // to Signer 1, Signer 2, or another signer.
+
+                        element.textContent =
+                            field.fieldName +
+                            " (Signer " +
+                            field.signerNumber +
+                            ")";
+
+                        element.title =
+                            field.fieldName +
+                            " - " +
+                            field.fieldType +
+                            " - Assigned to Signer " +
+                            field.signerNumber;
+
+                        element.setAttribute(
+                            "aria-label",
+                            field.fieldName +
+                            ", " +
+                            field.fieldType +
+                            ", assigned to Signer " +
+                            field.signerNumber
+                        );
+
+                        element.draggable = false;
+
+                        // RESIZE HANDLE
+
+                        const resizeHandle =
+                            document.createElement("span");
+
+                        resizeHandle.className =
+                            "field-resize-handle";
+
+                        resizeHandle.title =
+                            "Drag to resize this field";
+
+                        resizeHandle.setAttribute(
+                            "aria-label",
+                            "Resize field"
+                        );
+
+                        element.appendChild(resizeHandle);
+
+                        // SELECT FIELD
+
+                        element.addEventListener("click", event => {
+
+                            event.stopPropagation();
+
+                            selectedFieldIndex = index;
+
+                            updateSettings();
+
+                            drawFields();
+                        });
+
+                        // MOVE OR RESIZE FIELD
+
+                        element.addEventListener(
+                            "pointerdown",
+                            event => {
+
+                                startFieldPointerInteraction(
+                                    event,
+                                    field,
+                                    index,
+                                    element
+                                );
+                            }
+                        );
+
+                        overlay.appendChild(element);
+                    });
+                });
+        }
+
+        // -------------------------------------------------
+        // UPDATE FIELD ELEMENT POSITION
+        // -------------------------------------------------
+
+        function updateFieldElementPosition(
+            element,
+            field
+        ) {
+
+            element.style.left =
+                (Number(field.x) * 100) + "%";
+
+            element.style.top =
+                (Number(field.y) * 100) + "%";
+
+            element.style.width =
+                (Number(field.width) * 100) + "%";
+
+            element.style.height =
+                (Number(field.height) * 100) + "%";
+        }
+
+        // -------------------------------------------------
+        // MOVE AND RESIZE USING POINTER EVENTS
+        // -------------------------------------------------
+
+        function startFieldPointerInteraction(
+            event,
+            field,
+            index,
+            element
+        ) {
+
+            if (
+                event.pointerType === "mouse" &&
+                event.button !== 0
+            ) {
+                return;
+            }
+
+            event.preventDefault();
+
+            event.stopPropagation();
+
+            const target =
+                event.target instanceof Element
+                    ? event.target
+                    : null;
+
+            const isResize =
+                Boolean(
+                    target?.closest(".field-resize-handle")
+                );
+
+            const sourceOverlay =
+                element.closest(".pdf-overlay");
+
+            if (!sourceOverlay) {
+                return;
+            }
+
+            const sourceRect =
+                sourceOverlay.getBoundingClientRect();
+
+            if (
+                sourceRect.width <= 0 ||
+                sourceRect.height <= 0
+            ) {
+                return;
+            }
+
+            selectedFieldIndex = index;
+
+            updateSettings();
+
+            const startClientX =
+                event.clientX;
+
+            const startClientY =
+                event.clientY;
+
+            const startX =
+                Number(field.x);
+
+            const startY =
+                Number(field.y);
+
+            const startWidth =
+                Number(field.width);
+
+            const startHeight =
+                Number(field.height);
+
+            const pointerOffsetWithinFieldX =
+                clamp(
+                    (
+                        (startClientX - sourceRect.left) /
+                        sourceRect.width - startX
+                    ) / startWidth,
+                    0,
+                    1
+                );
+
+            const pointerOffsetWithinFieldY =
+                clamp(
+                    (
+                        (startClientY - sourceRect.top) /
+                        sourceRect.height - startY
+                    ) / startHeight,
+                    0,
+                    1
+                );
+
+            try {
+                element.setPointerCapture(event.pointerId);
+            }
+            catch {
+                // Pointer capture may not be available.
+            }
+
+            function onPointerMove(moveEvent) {
+
+                if (moveEvent.pointerId !== event.pointerId) {
+                    return;
+                }
+
+                // RESIZE
+
+                if (isResize) {
+
+                    const deltaX =
+                        (moveEvent.clientX - startClientX) /
+                        sourceRect.width;
+
+                    const deltaY =
+                        (moveEvent.clientY - startClientY) /
+                        sourceRect.height;
+
+                    const maxWidth =
+                        Math.max(
+                            minimumFieldWidth,
+                            1 - startX
+                        );
+
+                    const maxHeight =
+                        Math.max(
+                            minimumFieldHeight,
+                            1 - startY
+                        );
+
+                    field.width = clamp(
+                        startWidth + deltaX,
+                        Math.min(
+                            minimumFieldWidth,
+                            maxWidth
+                        ),
+                        maxWidth
+                    );
+
+                    field.height = clamp(
+                        startHeight + deltaY,
+                        Math.min(
+                            minimumFieldHeight,
+                            maxHeight
+                        ),
+                        maxHeight
+                    );
+                }
+
+                // MOVE
+
+                else {
+
+                    const hoveredElement =
+                        document.elementFromPoint(
+                            moveEvent.clientX,
+                            moveEvent.clientY
+                        );
+
+                    const targetOverlay =
+                        hoveredElement instanceof Element
+                            ? hoveredElement.closest(".pdf-overlay")
+                            : null;
+
+                    if (!targetOverlay) {
+                        return;
+                    }
+
+                    const targetRect =
+                        targetOverlay.getBoundingClientRect();
+
+                    if (
+                        targetRect.width <= 0 ||
+                        targetRect.height <= 0
+                    ) {
+                        return;
+                    }
+
+                    const targetPageNumber =
+                        Number(targetOverlay.dataset.pageNumber);
+
+                    if (
+                        !Number.isInteger(targetPageNumber) ||
+                        targetPageNumber < 1 ||
+                        targetPageNumber > pageInformation.length
+                    ) {
+                        return;
+                    }
+
+                    field.pageNumber =
+                        targetPageNumber;
+
+                    const pointerX =
+                        (moveEvent.clientX - targetRect.left) /
+                        targetRect.width;
+
+                    const pointerY =
+                        (moveEvent.clientY - targetRect.top) /
+                        targetRect.height;
+
+                    field.x = clamp(
+                        pointerX -
+                        pointerOffsetWithinFieldX *
+                        Number(field.width),
+                        0,
+                        1 - Number(field.width)
+                    );
+
+                    field.y = clamp(
+                        pointerY -
+                        pointerOffsetWithinFieldY *
+                        Number(field.height),
+                        0,
+                        1 - Number(field.height)
+                    );
+                }
+
+                updateFieldElementPosition(
+                    element,
+                    field
+                );
+            }
+
+            function finishInteraction(finishEvent) {
+
+                if (
+                    finishEvent.pointerId !== undefined &&
+                    finishEvent.pointerId !== event.pointerId
+                ) {
+                    return;
+                }
+
+                if (finishEvent.type === "pointerup") {
+                    onPointerMove(finishEvent);
+                }
+
+                element.removeEventListener(
+                    "pointermove",
+                    onPointerMove
+                );
+
+                element.removeEventListener(
+                    "pointerup",
+                    finishInteraction
+                );
+
+                element.removeEventListener(
+                    "pointercancel",
+                    finishInteraction
+                );
+
+                try {
+
+                    if (
+                        element.hasPointerCapture(event.pointerId)
+                    ) {
+                        element.releasePointerCapture(event.pointerId);
+                    }
+                }
+                catch {
+                    // Ignore already released pointer capture.
+                }
+
+                drawFields();
+
+                updateSettings();
+
+                updateSummary();
+            }
+
+            element.addEventListener(
+                "pointermove",
+                onPointerMove
+            );
+
+            element.addEventListener(
+                "pointerup",
+                finishInteraction
+            );
+
+            element.addEventListener(
+                "pointercancel",
+                finishInteraction
+            );
+        }
+
+        // -------------------------------------------------
+        // FIELD SETTINGS
+        // -------------------------------------------------
+
+        function updateSettings() {
+
+            const settings =
+                document.getElementById("fieldSettings");
+
+            const noSelection =
+                document.getElementById("noSelection");
+
+            if (
+                selectedFieldIndex < 0 ||
+                !fields[selectedFieldIndex]
+            ) {
+
+                settings.style.display = "none";
+
+                noSelection.style.display = "block";
+
+                return;
+            }
+
+            const field =
+                fields[selectedFieldIndex];
+
+            settings.style.display = "block";
+
+            noSelection.style.display = "none";
+
+            fieldNameInput.value =
+                field.fieldName;
+
+            fieldTypeInput.value =
+                field.fieldType;
+
+            signerNumberInput.value =
+                String(field.signerNumber);
+
+            selectedFieldSignerDisplay.textContent =
+                "Signer " + field.signerNumber;
+
+            fieldPageInput.value =
+                field.pageNumber;
+
+            fieldRequiredInput.checked =
+                Boolean(field.isRequired);
+
+            fieldXInput.value =
+                (Number(field.x) * 100).toFixed(1);
+
+            fieldYInput.value =
+                (Number(field.y) * 100).toFixed(1);
+
+            fieldWidthInput.value =
+                (Number(field.width) * 100).toFixed(1);
+
+            fieldHeightInput.value =
+                (Number(field.height) * 100).toFixed(1);
+
+            fieldXInput.max =
+                ((1 - Number(field.width)) * 100).toFixed(1);
+
+            fieldYInput.max =
+                ((1 - Number(field.height)) * 100).toFixed(1);
+
+            fieldWidthInput.max =
+                ((1 - Number(field.x)) * 100).toFixed(1);
+
+            fieldHeightInput.max =
+                ((1 - Number(field.y)) * 100).toFixed(1);
+        }
+
+        // -------------------------------------------------
+        // APPLY POSITION AND SIZE INPUTS
+        // -------------------------------------------------
+
+        function updateFieldGeometryFromSettings() {
+
+            if (
+                selectedFieldIndex < 0 ||
+                !fields[selectedFieldIndex]
+            ) {
+                return;
+            }
+
+            const field =
+                fields[selectedFieldIndex];
+
+            const inputX =
+                fieldXInput.value.trim();
+
+            const inputY =
+                fieldYInput.value.trim();
+
+            const inputWidth =
+                fieldWidthInput.value.trim();
+
+            const inputHeight =
+                fieldHeightInput.value.trim();
+
+            if (
+                inputX === "" ||
+                inputY === "" ||
+                inputWidth === "" ||
+                inputHeight === ""
+            ) {
+                return;
+            }
+
+            const inputValues = [
+                Number(inputX),
+                Number(inputY),
+                Number(inputWidth),
+                Number(inputHeight)
+            ];
+
+            if (!inputValues.every(Number.isFinite)) {
+                return;
+            }
+
+            let width =
+                Number(inputWidth) / 100;
+
+            let height =
+                Number(inputHeight) / 100;
+
+            width = clamp(
+                width,
+                minimumFieldWidth,
+                1
+            );
+
+            height = clamp(
+                height,
+                minimumFieldHeight,
+                1
+            );
+
+            let x =
+                Number(inputX) / 100;
+
+            let y =
+                Number(inputY) / 100;
+
+            x = clamp(
+                x,
+                0,
+                1 - width
+            );
+
+            y = clamp(
+                y,
+                0,
+                1 - height
+            );
+
+            width = clamp(
+                width,
+                Math.min(
+                    minimumFieldWidth,
+                    1 - x
+                ),
+                1 - x
+            );
+
+            height = clamp(
+                height,
+                Math.min(
+                    minimumFieldHeight,
+                    1 - y
+                ),
+                1 - y
+            );
+
+            field.x = x;
+            field.y = y;
+            field.width = width;
+            field.height = height;
+
+            drawFields();
+
+            updateSettings();
+
+            updateSummary();
+        }
+
+        fieldXInput.addEventListener(
+            "change",
+            updateFieldGeometryFromSettings
+        );
+
+        fieldYInput.addEventListener(
+            "change",
+            updateFieldGeometryFromSettings
+        );
+
+        fieldWidthInput.addEventListener(
+            "change",
+            updateFieldGeometryFromSettings
+        );
+
+        fieldHeightInput.addEventListener(
+            "change",
+            updateFieldGeometryFromSettings
+        );
+
+        // -------------------------------------------------
+        // FIELD NAME
+        // -------------------------------------------------
+
+        fieldNameInput.addEventListener("input", event => {
+
+            if (
+                selectedFieldIndex < 0 ||
+                !fields[selectedFieldIndex]
+            ) {
+                return;
+            }
+
+            fields[selectedFieldIndex].fieldName =
+                event.target.value;
+
+            drawFields();
+
+            updateSummary();
+        });
+
+        // -------------------------------------------------
+        // SIGNER ASSIGNMENT
+        // -------------------------------------------------
+
+        signerNumberInput.addEventListener("change", event => {
+
+            if (
+                selectedFieldIndex < 0 ||
+                !fields[selectedFieldIndex]
+            ) {
+                return;
+            }
+
+            const signerNumber =
+                Number(event.target.value);
+
+            if (
+                !Number.isInteger(signerNumber) ||
+                signerNumber < 1 ||
+                signerNumber > 10
+            ) {
+                alert(
+                    "Please assign the field to a valid signer."
+                );
+
+                updateSettings();
+
+                return;
+            }
+
+            // Update the selected field's actual signer assignment.
+
+            fields[selectedFieldIndex].signerNumber =
+                signerNumber;
+
+            // Also use this signer as the default for subsequently
+            // created fields.
+
+            setNewFieldSigner(signerNumber);
+
+            selectedFieldSignerDisplay.textContent =
+                "Signer " + signerNumber;
+
+            // Redraw the PDF so the updated signer number is visible.
+
+            drawFields();
+
+            updateSettings();
+
+            updateSummary();
+        });
+
+        // -------------------------------------------------
+        // REQUIRED FIELD
+        // -------------------------------------------------
+
+        fieldRequiredInput.addEventListener("change", event => {
+
+            if (
+                selectedFieldIndex < 0 ||
+                !fields[selectedFieldIndex]
+            ) {
+                return;
+            }
+
+            fields[selectedFieldIndex].isRequired =
+                event.target.checked;
+
+            updateSummary();
+        });
+
+        // -------------------------------------------------
+        // DELETE FIELD
+        // -------------------------------------------------
+
+        document.getElementById("deleteField")
+            .addEventListener("click", () => {
+
+                if (
+                    selectedFieldIndex < 0 ||
+                    !fields[selectedFieldIndex]
+                ) {
+                    return;
+                }
+
+                fields.splice(
+                    selectedFieldIndex,
+                    1
+                );
+
+                selectedFieldIndex = -1;
+
+                drawFields();
+
+                updateSettings();
+
+                updateSummary();
+            });
+
+        // -------------------------------------------------
+        // SUMMARY
+        // -------------------------------------------------
+
+        function updateSummary() {
+
+            document.getElementById("summaryFields").textContent =
+                fields.length;
+
+            document.getElementById("summaryRequired").textContent =
+                fields.filter(field =>
+                    field.isRequired
+                ).length;
+
+            // All signers with at least one assigned field.
+
+            const assignedSigners = [
+                ...new Set(
+                    fields.map(field =>
+                        Number(field.signerNumber)
+                    )
+                )
+            ].filter(value =>
+                Number.isInteger(value) &&
+                value >= 1 &&
+                value <= 10
+            ).sort((a, b) => a - b);
+
+            document.getElementById("summarySigners").textContent =
+                assignedSigners.length > 0
+                    ? assignedSigners.map(number =>
+                        "Signer " + number
+                    ).join(", ")
+                    : "None";
+
+            // Count signature fields separately for each signer.
+
+            const signatureAssignments = [];
+
+            for (let signer = 1; signer <= 10; signer++) {
+
+                const signatureCount =
+                    fields.filter(field =>
+                        Number(field.signerNumber) === signer &&
+                        String(field.fieldType).toLowerCase() === "signature"
+                    ).length;
+
+                if (signatureCount > 0) {
+
+                    signatureAssignments.push(
+                        "Signer " + signer +
+                        ": " + signatureCount +
+                        (signatureCount === 1
+                            ? " signature field"
+                            : " signature fields")
+                    );
+                }
+            }
+
+            document.getElementById("summarySignatureAssignments").textContent =
+                signatureAssignments.length > 0
+                    ? signatureAssignments.join(" | ")
+                    : "No signature fields configured.";
+        }
+
+        // -------------------------------------------------
+        // VALIDATE FIELD
+        // -------------------------------------------------
+
+        function validateField(field) {
+
+            if (
+                !field.fieldName ||
+                !field.fieldName.trim()
+            ) {
+                return "Every field must have a name.";
+            }
+
+            if (field.fieldName.trim().length > 100) {
+                return "Field names cannot exceed 100 characters.";
+            }
+
+            if (!allowedFieldTypes.includes(field.fieldType)) {
+                return "A field has an unsupported field type.";
+            }
+
+            if (
+                !Number.isInteger(Number(field.signerNumber)) ||
+                Number(field.signerNumber) < 1 ||
+                Number(field.signerNumber) > 10
+            ) {
+                return "Every field must be assigned to a valid signer.";
+            }
+
+            if (
+                !Number.isInteger(Number(field.pageNumber)) ||
+                Number(field.pageNumber) < 1 ||
+                Number(field.pageNumber) > pageInformation.length
+            ) {
+                return "A field has an invalid page number.";
+            }
+
+            const x = Number(field.x);
+            const y = Number(field.y);
+            const width = Number(field.width);
+            const height = Number(field.height);
+
+            if (
+                !Number.isFinite(x) ||
+                !Number.isFinite(y) ||
+                !Number.isFinite(width) ||
+                !Number.isFinite(height)
+            ) {
+                return "A field contains invalid position or size values.";
+            }
+
+            if (
+                width < minimumFieldWidth - 0.000001 ||
+                height < minimumFieldHeight - 0.000001 ||
+                width > 1 ||
+                height > 1
+            ) {
+                return "A field has an invalid width or height.";
+            }
+
+            if (
+                x < 0 ||
+                y < 0 ||
+                x + width > 1.000001 ||
+                y + height > 1.000001
+            ) {
+                return "A field extends outside the PDF page.";
+            }
+
+            return null;
+        }
+
+        // -------------------------------------------------
+        // VALIDATE PAGE BOX
+        // -------------------------------------------------
+
+        function validateBox(
+            page,
+            prefix
+        ) {
+
+            const left =
+                Number(page[prefix + "Left"]);
+
+            const bottom =
+                Number(page[prefix + "Bottom"]);
+
+            const right =
+                Number(page[prefix + "Right"]);
+
+            const top =
+                Number(page[prefix + "Top"]);
+
+            if (
+                !Number.isFinite(left) ||
+                !Number.isFinite(bottom) ||
+                !Number.isFinite(right) ||
+                !Number.isFinite(top)
+            ) {
+                return false;
+            }
+
+            if (
+                right <= left ||
+                top <= bottom ||
+                right - left > maximumPageDimension ||
+                top - bottom > maximumPageDimension
+            ) {
+                return false;
+            }
+
+            return true;
+        }
+
+        // -------------------------------------------------
+        // VALIDATE PAGE GEOMETRY
+        // -------------------------------------------------
+
+        function validatePageGeometry(page) {
+
+            const requiredValues = [
+                page.pageNumber,
+                page.pageWidth,
+                page.pageHeight,
+                page.rotation
+            ];
+
+            if (
+                !requiredValues.every(value =>
+                    Number.isFinite(Number(value))
+                )
+            ) {
+                return false;
+            }
+
+            if (
+                !Number.isInteger(Number(page.pageNumber)) ||
+                Number(page.pageNumber) < 1 ||
+                Number(page.pageNumber) > maximumPages ||
+                Number(page.pageWidth) <= 0 ||
+                Number(page.pageHeight) <= 0 ||
+                Number(page.pageWidth) > maximumPageDimension ||
+                Number(page.pageHeight) > maximumPageDimension
+            ) {
+                return false;
+            }
+
+            if (
+                ![0, 90, 180, 270].includes(
+                    Number(page.rotation)
+                )
+            ) {
+                return false;
+            }
+
+            if (
+                !validateBox(page, "mediaBox") ||
+                !validateBox(page, "cropBox")
+            ) {
+                return false;
+            }
+
+            // The CropBox must be contained in the MediaBox.
+
+            if (
+                Number(page.cropBoxLeft) <
+                Number(page.mediaBoxLeft) - geometryTolerance ||
+                Number(page.cropBoxBottom) <
+                Number(page.mediaBoxBottom) - geometryTolerance ||
+                Number(page.cropBoxRight) >
+                Number(page.mediaBoxRight) + geometryTolerance ||
+                Number(page.cropBoxTop) >
+                Number(page.mediaBoxTop) + geometryTolerance
+            ) {
+                return false;
+            }
+
+            return true;
+        }
+
+        // -------------------------------------------------
+        // SAVE LAYOUT
+        // -------------------------------------------------
+
+        layoutForm.addEventListener("submit", event => {
+
+            if (
+                !pdfDocument ||
+                pageInformation.length !== pdfDocument.numPages
+            ) {
+
+                event.preventDefault();
+
+                alert(
+                    "Please wait until every PDF page has finished loading."
+                );
+
+                return;
+            }
+
+            if (
+                geometryHasChanged &&
+                !confirmGeometryChange.checked
+            ) {
+
+                event.preventDefault();
+
+                alert(
+                    "The PDF page geometry has changed. Please review the warning and confirm before saving."
+                );
+
+                return;
+            }
+
+            if (fields.length === 0) {
+
+                event.preventDefault();
+
+                alert(
+                    "Please add at least one field before saving the layout."
+                );
+
+                return;
+            }
+
+            if (fields.length > maximumFields) {
+
+                event.preventDefault();
+
+                alert(
+                    "A maximum of " + maximumFields +
+                    " fields can be configured."
+                );
+
+                return;
+            }
+
+            // VALIDATE PAGE DATA
+
+            if (
+                pageInformation.length === 0 ||
+                pageInformation.length > maximumPages
+            ) {
+
+                event.preventDefault();
+
+                alert(
+                    "The PDF page information is invalid."
+                );
+
+                return;
+            }
+
+            for (const page of pageInformation) {
+
+                if (!validatePageGeometry(page)) {
+
+                    event.preventDefault();
+
+                    alert(
+                        "The PDF contains invalid page dimensions, rotation, MediaBox or CropBox information."
+                    );
+
+                    return;
+                }
+            }
+
+            // VALIDATE FIELD DATA
+
+            for (const field of fields) {
+
+                const validationError =
+                    validateField(field);
+
+                if (validationError) {
+
+                    event.preventDefault();
+
+                    alert(validationError);
+
+                    return;
+                }
+            }
+
+            // LOG SIGNER ASSIGNMENTS FOR BROWSER DEBUGGING
+
+            console.table(
+                fields.map(field => ({
+                    fieldName: field.fieldName,
+                    fieldType: field.fieldType,
+                    signerNumber: field.signerNumber,
+                    pageNumber: field.pageNumber
+                }))
+            );
+
+            // PREPARE PAGE JSON
+
+            pagesJsonInput.value =
+                JSON.stringify(
+                    pageInformation.map(page => ({
+
+                        pageNumber:
+                            Number(page.pageNumber),
+
+                        pageWidth:
+                            Number(page.pageWidth),
+
+                        pageHeight:
+                            Number(page.pageHeight),
+
+                        measurementUnit:
+                            "Points",
+
+                        rotation:
+                            Number(page.rotation),
+
+                        mediaBoxLeft:
+                            Number(page.mediaBoxLeft),
+
+                        mediaBoxBottom:
+                            Number(page.mediaBoxBottom),
+
+                        mediaBoxRight:
+                            Number(page.mediaBoxRight),
+
+                        mediaBoxTop:
+                            Number(page.mediaBoxTop),
+
+                        cropBoxLeft:
+                            Number(page.cropBoxLeft),
+
+                        cropBoxBottom:
+                            Number(page.cropBoxBottom),
+
+                        cropBoxRight:
+                            Number(page.cropBoxRight),
+
+                        cropBoxTop:
+                            Number(page.cropBoxTop)
+
+                    }))
+                );
+
+            // PREPARE FIELD JSON
+
+            // Client IDs are only used inside the browser.
+            // Only server-persisted properties are submitted.
+            // SignerNumber is explicitly included for every field.
+
+            fieldsJsonInput.value =
+                JSON.stringify(
+                    fields.map(field => ({
+
+                        fieldName:
+                            field.fieldName.trim(),
+
+                        fieldType:
+                            field.fieldType,
+
+                        signerNumber:
+                            Number(field.signerNumber),
+
+                        pageNumber:
+                            Number(field.pageNumber),
+
+                        x:
+                            Number(field.x),
+
+                        y:
+                            Number(field.y),
+
+                        width:
+                            Number(field.width),
+
+                        height:
+                            Number(field.height),
+
+                        isRequired:
+                            Boolean(field.isRequired)
+
+                    }))
+                );
+
+            // PREVENT DOUBLE SUBMISSION
+
+            saveButton.disabled = true;
+
+            saveButton.innerHTML =
+                '<span class="spinner-border spinner-border-sm me-2"></span>' +
+                (
+                    returnToSigningPage
+                        ? "Saving and returning..."
+                        : "Saving..."
+                );
+        });
+
+        // -------------------------------------------------
+        // START DESIGNER
+        // -------------------------------------------------
+
+        loadPdf();
+
+    </script>
+}

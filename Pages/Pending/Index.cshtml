@@ -1,6 +1,993 @@
 @page
+@model DocuWareAdobeSignIntegration.Pages.Signing.PendingModel
+@using System
+@using System.Linq
+@using System.Collections.Generic
+@using DocuWareAdobeSignIntegration.Pages.Signing
+
 @{
     ViewData["Title"] = "Pending Signatures";
+
+    // Read the agreement ID from the URL.
+    // Keep this declaration in the main Razor block so it is
+    // available throughout the entire view, including the modal.
+    var agreementId = Request.Query["agreementId"].ToString();
+
+    var recipients = Model.Recipients
+        ?? new List<PendingRecipientViewModel>();
+
+    var totalRecipients = recipients.Count;
+    var signedRecipients = recipients.Count(r => r.IsSigned);
+    var pendingRecipients = recipients.Count(r => !r.IsSigned && r.CanReceiveReminder);
+
+    var progress = totalRecipients > 0
+        ? (int)Math.Round(
+            signedRecipients * 100d / totalRecipients,
+            MidpointRounding.AwayFromZero)
+        : 0;
 }
-<div class="page-intro"><div><h2>Pending signatures</h2><p>Agreements that have been sent and are not yet fully completed.</p></div></div>
-<div class="content-panel"><div class="notice"><i class="bi bi-clock-history"></i><div><b>Pending agreement list</b><p>This page will show sent, viewed, awaiting signature and partially signed agreements when connected to your signing transaction data.</p></div></div></div>
+
+<style>
+    .pending-page {
+        max-width: 1100px;
+        margin: 0 auto;
+    }
+
+    .pending-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        flex-wrap: wrap;
+        gap: 16px;
+        margin-bottom: 26px;
+    }
+
+        .pending-header h1 {
+            margin: 0 0 8px;
+            font-size: 27px;
+            font-weight: 750;
+        }
+
+        .pending-header p {
+            margin: 0;
+            color: #a3a8bd;
+            font-size: 13px;
+        }
+
+    .pending-panel {
+        padding: 22px;
+        margin-bottom: 22px;
+        border: 1px solid rgba(255,255,255,.10);
+        border-radius: 15px;
+        background: rgba(255,255,255,.025);
+    }
+
+        .pending-panel h2 {
+            margin: 0 0 16px;
+            font-size: 17px;
+            font-weight: 700;
+        }
+
+    .agreement-id {
+        display: inline-block;
+        margin-top: 8px;
+        padding: 6px 10px;
+        border-radius: 7px;
+        background: rgba(155,123,255,.10);
+        color: #c5b4ff;
+        font-size: 12px;
+        overflow-wrap: anywhere;
+    }
+
+    .pending-stats {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 14px;
+        margin-bottom: 22px;
+    }
+
+    .pending-stat {
+        padding: 17px;
+        border: 1px solid rgba(255,255,255,.10);
+        border-radius: 12px;
+        background: rgba(255,255,255,.025);
+    }
+
+        .pending-stat span {
+            display: block;
+            margin-bottom: 8px;
+            color: #a3a8bd;
+            font-size: 12px;
+        }
+
+        .pending-stat strong {
+            font-size: 25px;
+            font-weight: 750;
+        }
+
+    .pending-progress-heading {
+        display: flex;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-bottom: 10px;
+        font-size: 13px;
+    }
+
+    .pending-progress-track {
+        height: 9px;
+        overflow: hidden;
+        border-radius: 999px;
+        background: rgba(255,255,255,.12);
+    }
+
+    .pending-progress-fill {
+        height: 100%;
+        border-radius: inherit;
+        background: #28c995;
+        transition: width .25s ease;
+    }
+
+    .recipient-list {
+        display: flex;
+        flex-direction: column;
+        gap: 13px;
+    }
+
+    .recipient-card {
+        padding: 17px;
+        border: 1px solid rgba(255,255,255,.10);
+        border-radius: 12px;
+        background: rgba(255,255,255,.025);
+    }
+
+    .recipient-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: flex-start;
+        flex-wrap: wrap;
+        gap: 12px;
+    }
+
+    .recipient-details {
+        min-width: 0;
+        flex: 1 1 200px;
+    }
+
+        .recipient-details strong {
+            display: block;
+            font-size: 14px;
+            overflow-wrap: anywhere;
+        }
+
+        .recipient-details span {
+            display: block;
+            margin-top: 4px;
+            color: #a3a8bd;
+            font-size: 12px;
+            overflow-wrap: anywhere;
+        }
+
+    .recipient-status {
+        display: inline-flex;
+        align-items: center;
+        padding: 6px 10px;
+        border-radius: 999px;
+        background: rgba(255,255,255,.09);
+        color: #d0d5e4;
+        font-size: 11px;
+        font-weight: 700;
+        line-height: 1.35;
+        overflow-wrap: anywhere;
+    }
+
+        .recipient-status.signed {
+            background: rgba(40,201,149,.13);
+            color: #6de0b5;
+        }
+
+        .recipient-status.failed {
+            background: rgba(255,101,119,.13);
+            color: #ff8795;
+        }
+
+        .recipient-status.waiting {
+            background: rgba(245,185,66,.13);
+            color: #f4ca70;
+        }
+
+    .recipient-progress-track {
+        height: 6px;
+        margin-top: 14px;
+        overflow: hidden;
+        border-radius: 999px;
+        background: rgba(255,255,255,.12);
+    }
+
+    .recipient-progress-fill {
+        height: 100%;
+        border-radius: inherit;
+        background: #9b7bff;
+    }
+
+        .recipient-progress-fill.signed {
+            background: #28c995;
+        }
+
+        .recipient-progress-fill.failed {
+            background: #ff6577;
+        }
+
+    .recipient-actions {
+        display: flex;
+        justify-content: flex-end;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 10px;
+        margin-top: 18px;
+    }
+
+    .recipient-action-note {
+        margin-top: 12px;
+        color: #a3a8bd;
+        font-size: 12px;
+    }
+
+    .pending-empty {
+        padding: 35px 20px;
+        text-align: center;
+        color: #a3a8bd;
+    }
+
+        .pending-empty i {
+            display: block;
+            margin-bottom: 12px;
+            font-size: 34px;
+        }
+
+        .pending-empty h3 {
+            color: inherit;
+            font-size: 18px;
+            font-weight: 700;
+        }
+
+        .pending-empty p {
+            margin: 8px 0 0;
+            font-size: 13px;
+        }
+
+    .pending-error {
+        margin-bottom: 20px;
+    }
+
+    .pending-actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 10px;
+    }
+
+    .recipient-email-modal .modal-content {
+        border: 1px solid rgba(255,255,255,.12);
+        border-radius: 14px;
+        background: #202334;
+        color: #f1f2f8;
+    }
+
+    .recipient-email-modal .modal-header,
+    .recipient-email-modal .modal-footer {
+        border-color: rgba(255,255,255,.10);
+    }
+
+    .recipient-email-modal .modal-title {
+        font-weight: 700;
+    }
+
+    .recipient-email-modal .form-label {
+        color: #d7d9e5;
+        font-size: 13px;
+        font-weight: 600;
+    }
+
+    .recipient-email-modal .form-control {
+        position: relative;
+        z-index: 1;
+        display: block;
+        width: 100%;
+        border: 1px solid rgba(255,255,255,.16);
+        background: #25293a;
+        color: #fff;
+        pointer-events: auto !important;
+        user-select: text !important;
+        -webkit-user-select: text !important;
+        cursor: text;
+    }
+
+    .recipient-email-modal input.form-control,
+    .recipient-email-modal textarea.form-control {
+        pointer-events: auto !important;
+        user-select: text !important;
+        -webkit-user-select: text !important;
+    }
+
+    .recipient-email-modal .form-control:focus {
+        border-color: #9b7bff;
+        background: #25293a;
+        color: #fff;
+        box-shadow: 0 0 0 .2rem rgba(155,123,255,.18);
+        outline: none;
+    }
+
+    .recipient-email-modal .form-control::placeholder {
+        color: #a3a8bd;
+    }
+
+    .recipient-email-modal .modal-body {
+        position: relative;
+        z-index: 1;
+    }
+
+    .recipient-email-modal .btn-close {
+        filter: invert(1);
+    }
+
+    .email-modal-help {
+        border: 1px solid rgba(155,123,255,.25);
+        border-radius: 9px;
+        background: rgba(155,123,255,.08);
+        color: #d7d0f3;
+        font-size: 12px;
+    }
+
+    .email-send-status {
+        display: none;
+        margin-top: 12px;
+        color: #f4ca70;
+        font-size: 12px;
+    }
+
+    @@media (max-width: 650px) {
+        .pending-stats {
+            grid-template-columns: 1fr;
+        }
+
+        .pending-panel {
+            padding: 16px;
+        }
+
+        .pending-header h1 {
+            font-size: 23px;
+        }
+
+        .recipient-actions {
+            justify-content: stretch;
+        }
+
+            .recipient-actions form,
+            .recipient-actions > button {
+                width: 100%;
+            }
+
+            .recipient-actions .btn {
+                width: 100%;
+            }
+    }
+</style>
+
+<div class="pending-page">
+
+    <!-- PAGE HEADER -->
+
+    <div class="pending-header">
+        <div>
+            <h1>
+                <i class="bi bi-people me-2" aria-hidden="true"></i>
+                Pending Signatures
+            </h1>
+
+            <p>
+                Monitor signing progress, email recipients and resend
+                signing invitations when necessary.
+            </p>
+
+            @if (!string.IsNullOrWhiteSpace(agreementId))
+            {
+                <span class="agreement-id">
+                    Agreement ID: @agreementId
+                </span>
+            }
+        </div>
+
+        <div class="pending-actions">
+            <a class="btn btn-outline-secondary btn-sm"
+               asp-page="/Index">
+                <i class="bi bi-arrow-left me-1" aria-hidden="true"></i>
+                Back to Dashboard
+            </a>
+
+            <a class="btn btn-outline-primary btn-sm"
+               href="@Url.Page("/Pending/Index", new { agreementId = agreementId })">
+                <i class="bi bi-arrow-clockwise me-1" aria-hidden="true"></i>
+                Refresh
+            </a>
+        </div>
+    </div>
+
+    <!-- FEEDBACK MESSAGES -->
+    @if (TempData["PendingSuccess"] != null)
+    {
+        <div class="alert alert-success alert-dismissible fade show"
+             role="alert">
+            <i class="bi bi-check-circle me-2" aria-hidden="true"></i>
+            @TempData["PendingSuccess"]
+
+            <button type="button"
+                    class="btn-close"
+                    data-bs-dismiss="alert"
+                    aria-label="Close">
+            </button>
+        </div>
+    }
+
+    @if (TempData["PendingError"] != null)
+    {
+        <div class="alert alert-danger alert-dismissible fade show"
+             role="alert">
+            <i class="bi bi-exclamation-triangle me-2" aria-hidden="true"></i>
+            @TempData["PendingError"]
+
+            <button type="button"
+                    class="btn-close"
+                    data-bs-dismiss="alert"
+                    aria-label="Close">
+            </button>
+        </div>
+    }
+
+    @if (!string.IsNullOrWhiteSpace(Model.PageError))
+    {
+        <div class="alert alert-warning pending-error" role="alert">
+            <i class="bi bi-exclamation-triangle me-2" aria-hidden="true"></i>
+            @Model.PageError
+        </div>
+    }
+
+    <!-- AGREEMENT SUMMARY -->
+
+    <section class="pending-panel">
+        <h2>
+            <i class="bi bi-file-earmark-check me-2" aria-hidden="true"></i>
+            Signing overview
+        </h2>
+
+        <div class="pending-stats">
+            <div class="pending-stat">
+                <span>Total recipients</span>
+                <strong>@totalRecipients</strong>
+            </div>
+
+            <div class="pending-stat">
+                <span>Completed actions</span>
+                <strong>@signedRecipients</strong>
+            </div>
+
+            <div class="pending-stat">
+                <span>Awaiting action</span>
+                <strong>@pendingRecipients</strong>
+            </div>
+        </div>
+
+        <div class="pending-progress-heading">
+            <strong>Overall signing progress</strong>
+            <strong>@progress%</strong>
+        </div>
+
+        <div class="pending-progress-track"
+             role="progressbar"
+             aria-label="Overall signing progress"
+             aria-valuenow="@progress"
+             aria-valuemin="0"
+             aria-valuemax="100">
+            <div class="pending-progress-fill"
+                 style="width: @(progress)%;"></div>
+        </div>
+
+        <p class="small text-secondary mt-2 mb-0">
+            Progress is calculated from recipient statuses returned by Adobe Sign.
+        </p>
+    </section>
+
+    <!-- RECIPIENTS -->
+
+    <section class="pending-panel">
+        <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-3">
+            <h2 class="mb-0">
+                <i class="bi bi-person-lines-fill me-2" aria-hidden="true"></i>
+                Recipients
+            </h2>
+
+            <span class="small text-secondary">
+                @totalRecipients recipient(s)
+            </span>
+        </div>
+
+        @if (recipients.Any())
+        {
+            <div class="recipient-list">
+                @foreach (var recipient in recipients)
+                {
+                    var normalizedStatus = (recipient.Status ?? "UNKNOWN")
+                        .Trim()
+                        .ToUpperInvariant();
+
+                    var isFailed =
+                        normalizedStatus == "CANCELLED" ||
+                        normalizedStatus == "CANCELED" ||
+                        normalizedStatus == "EXPIRED" ||
+                        normalizedStatus == "ABORTED" ||
+                        normalizedStatus == "REJECTED" ||
+                        normalizedStatus == "DECLINED";
+
+                    var statusClass = recipient.IsSigned
+                        ? "signed"
+                        : isFailed
+                            ? "failed"
+                            : recipient.CanReceiveReminder
+                                ? "waiting"
+                                : string.Empty;
+
+                    var progressClass = recipient.IsSigned
+                        ? "signed"
+                        : isFailed
+                            ? "failed"
+                            : string.Empty;
+
+                    var recipientProgress = recipient.IsSigned ? 100 : 0;
+
+                    var canEmailRecipient =
+                        !string.IsNullOrWhiteSpace(recipient.Email);
+
+                    var canResendInvitation =
+                        recipient.CanReceiveReminder &&
+                        !string.IsNullOrWhiteSpace(recipient.ParticipantId);
+
+                    <article class="recipient-card">
+                        <div class="recipient-header">
+                            <div class="recipient-details">
+                                <strong>
+                                    <i class="bi bi-person me-1" aria-hidden="true"></i>
+                                    @recipient.Name
+                                </strong>
+
+                                <span>
+                                    <i class="bi bi-envelope me-1" aria-hidden="true"></i>
+                                    @recipient.Email
+                                </span>
+                            </div>
+
+                            <span class="recipient-status @statusClass">
+                                @recipient.StatusLabel
+                            </span>
+                        </div>
+
+                        <div class="recipient-progress-track"
+                             role="progressbar"
+                             aria-label="Signing progress for @recipient.Name"
+                             aria-valuenow="@recipientProgress"
+                             aria-valuemin="0"
+                             aria-valuemax="100">
+                            <div class="recipient-progress-fill @progressClass"
+                                 style="width: @(recipientProgress)%;"></div>
+                        </div>
+
+                        <div class="d-flex justify-content-between mt-2 small text-secondary">
+                            <span>@recipient.StatusLabel</span>
+                            <strong>@recipientProgress%</strong>
+                        </div>
+
+                        <!-- RECIPIENT ACTIONS -->
+
+                        <div class="recipient-actions">
+
+                            @if (canEmailRecipient)
+                            {
+                                <button type="button"
+                                        class="btn btn-outline-primary btn-sm"
+                                        data-bs-toggle="modal"
+                                        data-bs-target="#recipientEmailModal"
+                                        data-recipient-name="@recipient.Name"
+                                        data-recipient-email="@recipient.Email">
+
+                                    <i class="bi bi-envelope me-1" aria-hidden="true"></i>
+                                    Email Recipient
+                                </button>
+                            }
+                            else
+                            {
+                                <button type="button"
+                                        class="btn btn-outline-secondary btn-sm"
+                                        disabled>
+                                    <i class="bi bi-envelope me-1" aria-hidden="true"></i>
+                                    No Email Address
+                                </button>
+                            }
+
+                            @if (canResendInvitation)
+                            {
+                                <form method="post"
+                                      asp-page-handler="ResendInvitation"
+                                      onsubmit="return confirm('Resend the Adobe Sign signing notification to @recipient.Name? This uses the existing agreement and does not create a new document.');">
+
+                                    <input type="hidden"
+                                           name="agreementId"
+                                           value="@agreementId" />
+
+                                    <input type="hidden"
+                                           name="participantId"
+                                           value="@recipient.ParticipantId" />
+
+                                    <button type="submit"
+                                            class="btn btn-primary btn-sm">
+                                        <i class="bi bi-send me-1" aria-hidden="true"></i>
+                                        Resend Signing Invitation
+                                    </button>
+                                </form>
+                            }
+                        </div>
+
+                        @if (recipient.IsSigned)
+                        {
+                            <div class="recipient-action-note">
+                                <i class="bi bi-check-circle me-1" aria-hidden="true"></i>
+                                This recipient has completed their action. No resend is necessary.
+                            </div>
+                        }
+                        else if (!recipient.CanReceiveReminder)
+                        {
+                            <div class="recipient-action-note">
+                                This recipient is not currently eligible for an Adobe Sign reminder.
+                            </div>
+                        }
+                    </article>
+                }
+            </div>
+        }
+        else
+        {
+            <div class="pending-empty">
+                <i class="bi bi-person-exclamation" aria-hidden="true"></i>
+
+                <h3>No recipient information available</h3>
+
+                <p>
+                    Adobe Sign did not return recipient information for this agreement.
+                    Refresh the page or check the agreement in Adobe Sign.
+                </p>
+            </div>
+        }
+    </section>
+
+    <!-- PAGE FOOTER -->
+
+    <div class="d-flex justify-content-between align-items-center flex-wrap gap-2 mb-4">
+        <span class="small text-secondary">
+            Recipient information is retrieved from Adobe Sign when available.
+        </span>
+
+        <a class="btn btn-outline-secondary btn-sm"
+           asp-page="/Index">
+            <i class="bi bi-arrow-left me-1" aria-hidden="true"></i>
+            Return to Dashboard
+        </a>
+    </div>
+</div>
+
+<!-- EMAIL COMPOSITION MODAL -->
+
+<div class="modal fade recipient-email-modal"
+     id="recipientEmailModal"
+     tabindex="-1"
+     aria-labelledby="recipientEmailModalLabel"
+     aria-hidden="true"
+     data-bs-backdrop="static"
+     data-bs-keyboard="true"
+     data-agreement-id="@agreementId">
+
+    <div class="modal-dialog modal-dialog-centered modal-lg">
+        <div class="modal-content">
+
+            <form method="post"
+                  asp-page-handler="SendEmail"
+                  id="recipientEmailForm">
+
+                <div class="modal-header">
+                    <h5 class="modal-title" id="recipientEmailModalLabel">
+                        <i class="bi bi-envelope me-2" aria-hidden="true"></i>
+                        Compose Recipient Email
+                    </h5>
+
+                    <button type="button"
+                            class="btn-close"
+                            data-bs-dismiss="modal"
+                            aria-label="Close">
+                    </button>
+                </div>
+
+                <div class="modal-body">
+
+                    <input type="hidden"
+                           name="agreementId"
+                           value="@agreementId" />
+
+                    <div class="mb-3">
+                        <label for="emailRecipientName" class="form-label">
+                            Recipient
+                        </label>
+
+                        <input type="text"
+                               id="emailRecipientName"
+                               name="recipientName"
+                               class="form-control"
+                               maxlength="200"
+                               autocomplete="name"
+                               spellcheck="false" />
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="emailRecipientAddress" class="form-label">
+                            Email address
+                        </label>
+
+                        <input type="email"
+                               id="emailRecipientAddress"
+                               name="recipientEmail"
+                               class="form-control"
+                               maxlength="320"
+                               autocomplete="email"
+                               spellcheck="false"
+                               required />
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="emailSubject" class="form-label">
+                            Subject
+                        </label>
+
+                        <input type="text"
+                               id="emailSubject"
+                               name="subject"
+                               class="form-control"
+                               value="Reminder: Document awaiting your signature"
+                               maxlength="200"
+                               autocomplete="off"
+                               required />
+                    </div>
+
+                    <div class="mb-3">
+                        <label for="emailMessage" class="form-label">
+                            Message
+                        </label>
+
+                        <textarea id="emailMessage"
+                                  name="message"
+                                  class="form-control"
+                                  rows="9"
+                                  maxlength="4000"
+                                  required></textarea>
+                    </div>
+
+                    <div class="email-modal-help p-3">
+                        <i class="bi bi-info-circle me-1" aria-hidden="true"></i>
+                        This email will be sent directly from your application's
+                        configured Microsoft 365 mailbox. You do not need to open
+                        Outlook. You can edit the recipient, email address,
+                        subject and message before sending.
+                    </div>
+
+                    <div id="emailSendStatus"
+                         class="email-send-status"
+                         role="status"
+                         aria-live="polite">
+                        <i class="bi bi-hourglass-split me-1" aria-hidden="true"></i>
+                        Sending email. Please wait...
+                    </div>
+
+                </div>
+
+                <div class="modal-footer">
+                    <button type="button"
+                            class="btn btn-outline-secondary"
+                            data-bs-dismiss="modal"
+                            id="cancelRecipientEmailButton">
+                        Cancel
+                    </button>
+
+                    <button type="submit"
+                            class="btn btn-primary"
+                            id="sendRecipientEmailButton">
+                        <i class="bi bi-send me-1" aria-hidden="true"></i>
+                        Send Email
+                    </button>
+                </div>
+
+            </form>
+
+        </div>
+    </div>
+</div>
+
+<script>
+    (function () {
+        "use strict";
+
+        function initialiseRecipientEmailModal() {
+            const modal = document.getElementById("recipientEmailModal");
+
+            if (!modal || modal.dataset.initialised === "true") {
+                return;
+            }
+
+            // Keep the modal directly under body to avoid
+            // parent stacking contexts interfering with Bootstrap.
+            if (modal.parentElement !== document.body) {
+                document.body.appendChild(modal);
+            }
+
+            modal.dataset.initialised = "true";
+
+            const nameInput =
+                document.getElementById("emailRecipientName");
+
+            const emailInput =
+                document.getElementById("emailRecipientAddress");
+
+            const subjectInput =
+                document.getElementById("emailSubject");
+
+            const messageInput =
+                document.getElementById("emailMessage");
+
+            const emailForm =
+                document.getElementById("recipientEmailForm");
+
+            const sendButton =
+                document.getElementById("sendRecipientEmailButton");
+
+            const cancelButton =
+                document.getElementById("cancelRecipientEmailButton");
+
+            const sendStatus =
+                document.getElementById("emailSendStatus");
+
+            if (!nameInput ||
+                !emailInput ||
+                !subjectInput ||
+                !messageInput ||
+                !emailForm ||
+                !sendButton ||
+                !sendStatus) {
+
+                console.error(
+                    "Recipient email modal: one or more controls could not be found.");
+
+                return;
+            }
+
+            // Explicitly allow interaction with editable controls.
+            [
+                nameInput,
+                emailInput,
+                subjectInput,
+                messageInput
+            ].forEach(function (control) {
+                control.readOnly = false;
+                control.disabled = false;
+                control.style.pointerEvents = "auto";
+                control.style.userSelect = "text";
+                control.style.webkitUserSelect = "text";
+            });
+
+            // Populate email fields when the modal opens.
+            modal.addEventListener("show.bs.modal", function (event) {
+                const trigger = event.relatedTarget;
+
+                const recipientName =
+                    trigger?.getAttribute("data-recipient-name") || "Recipient";
+
+                const recipientEmail =
+                    trigger?.getAttribute("data-recipient-email") || "";
+
+                const currentAgreementId =
+                    modal.getAttribute("data-agreement-id") || "";
+
+                nameInput.value = recipientName;
+                emailInput.value = recipientEmail;
+
+                subjectInput.value =
+                    "Reminder: Document awaiting your signature";
+
+                messageInput.value =
+                    "Hello " + recipientName + ",\n\n" +
+                    "Your document is awaiting your signature through Adobe Acrobat Sign.\n\n" +
+                    "Please check your inbox for the original Adobe Sign signing invitation. " +
+                    "If you cannot find it, please let us know so that we can resend it.\n\n" +
+                    "Agreement reference: " + currentAgreementId + "\n\n" +
+                    "Kind regards";
+
+                sendButton.disabled = false;
+
+                sendButton.innerHTML =
+                    '<i class="bi bi-send me-1" aria-hidden="true"></i> Send Email';
+
+                sendStatus.style.display = "none";
+
+                if (cancelButton) {
+                    cancelButton.disabled = false;
+                }
+            });
+
+            // Focus the subject field when the modal is displayed.
+            modal.addEventListener("shown.bs.modal", function () {
+                window.setTimeout(function () {
+                    subjectInput.focus();
+                    subjectInput.select();
+                }, 50);
+            });
+
+            // Validate before submitting to the server.
+            emailForm.addEventListener("submit", function (event) {
+                const recipientEmail = emailInput.value.trim();
+                const subject = subjectInput.value.trim();
+                const message = messageInput.value.trim();
+
+                emailInput.value = recipientEmail;
+                subjectInput.value = subject;
+                messageInput.value = message;
+
+                if (!recipientEmail || !subject || !message) {
+                    event.preventDefault();
+
+                    alert(
+                        "Please complete the email address, subject and message.");
+
+                    return;
+                }
+
+                if (!emailInput.checkValidity()) {
+                    event.preventDefault();
+                    emailInput.reportValidity();
+                    emailInput.focus();
+
+                    return;
+                }
+
+                if (!emailForm.checkValidity()) {
+                    event.preventDefault();
+                    emailForm.reportValidity();
+
+                    return;
+                }
+
+                // Prevent duplicate submissions.
+                sendButton.disabled = true;
+
+                sendButton.innerHTML =
+                    '<span class="spinner-border spinner-border-sm me-2" ' +
+                    'role="status" aria-hidden="true"></span> Sending...';
+
+                sendStatus.style.display = "block";
+
+                if (cancelButton) {
+                    cancelButton.disabled = true;
+                }
+            });
+        }
+
+        if (document.readyState === "loading") {
+            document.addEventListener(
+                "DOMContentLoaded",
+                initialiseRecipientEmailModal);
+        } else {
+            initialiseRecipientEmailModal();
+        }
+    })();
+</script>

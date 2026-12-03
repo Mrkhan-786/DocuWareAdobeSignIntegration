@@ -3,6 +3,9 @@ using System;
 using System.Collections.Generic;
 using System.ComponentModel.DataAnnotations;
 using System.Globalization;
+using System.Linq;
+using System.Net.Http;
+using System.Security.Claims;
 using System.Threading;
 using System.Threading.Tasks;
 using DocuWareAdobeSignIntegration.Services;
@@ -17,6 +20,10 @@ namespace DocuWareAdobeSignIntegration.Pages.Documents;
 [Authorize]
 public class EditModel : PageModel
 {
+    private const int MaximumDocumentId = int.MaxValue;
+    private const int MaximumReturnSearchLength = 200;
+    private const int MaximumAccessTokenLength = 16384;
+
     private readonly DocuWareDocumentService _docuWareDocumentService;
     private readonly ILogger<EditModel> _logger;
 
@@ -24,9 +31,17 @@ public class EditModel : PageModel
         DocuWareDocumentService docuWareDocumentService,
         ILogger<EditModel> logger)
     {
-        _docuWareDocumentService = docuWareDocumentService;
-        _logger = logger;
+        _docuWareDocumentService =
+            docuWareDocumentService
+            ?? throw new ArgumentNullException(nameof(docuWareDocumentService));
+
+        _logger = logger
+            ?? throw new ArgumentNullException(nameof(logger));
     }
+
+    // =====================================================
+    // DOCUMENT PROPERTIES
+    // =====================================================
 
     [BindProperty]
     public int DocumentId { get; set; }
@@ -37,23 +52,31 @@ public class EditModel : PageModel
 
     [BindProperty]
     [Required(ErrorMessage = "Please enter the document type.")]
-    [StringLength(100)]
+    [StringLength(
+        100,
+        ErrorMessage = "Document type cannot exceed 100 characters.")]
     public string? DocumentType { get; set; }
 
     [BindProperty]
     [Required(ErrorMessage = "Please enter the recipient company.")]
-    [StringLength(200)]
+    [StringLength(
+        200,
+        ErrorMessage = "Recipient company cannot exceed 200 characters.")]
     public string? RecipientCompany { get; set; }
 
     [BindProperty]
     [Required(ErrorMessage = "Please enter the recipient name.")]
-    [StringLength(200)]
+    [StringLength(
+        200,
+        ErrorMessage = "Recipient name cannot exceed 200 characters.")]
     public string? RecipientName { get; set; }
 
     [BindProperty]
     [Required(ErrorMessage = "Please enter the recipient email address.")]
     [EmailAddress(ErrorMessage = "Please enter a valid email address.")]
-    [StringLength(320)]
+    [StringLength(
+        320,
+        ErrorMessage = "Email address cannot exceed 320 characters.")]
     public string? RecipientEmail { get; set; }
 
     [BindProperty(SupportsGet = true)]
@@ -78,14 +101,19 @@ public class EditModel : PageModel
         }
 
         DocumentId = id;
-        ReturnSearch = returnSearch?.Trim();
+
+        ReturnSearch = NormalizeReturnSearch(returnSearch);
+
+        if (returnSearch?.Length > MaximumReturnSearchLength)
+        {
+            return BadRequest("The return search value is too long.");
+        }
 
         try
         {
-            var accessToken =
-                await HttpContext.GetTokenAsync("access_token");
+            var accessToken = await GetValidatedAccessTokenAsync();
 
-            if (string.IsNullOrWhiteSpace(accessToken))
+            if (accessToken == null)
             {
                 ErrorMessage =
                     "Your DocuWare session has expired. Please sign in to DocuWare again.";
@@ -105,15 +133,7 @@ public class EditModel : PageModel
             fields.TryGetValue("RECIPIENT_NAME", out var recipientName);
             fields.TryGetValue("RECIPIENT_EMAIL", out var recipientEmail);
 
-            if (!string.IsNullOrWhiteSpace(requestDate) &&
-                DateTime.TryParse(
-                    requestDate,
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.None,
-                    out var parsedDate))
-            {
-                RequestDate = parsedDate.Date;
-            }
+            RequestDate = ParseDocuWareDate(requestDate);
 
             DocumentType = documentType;
             RecipientCompany = recipientCompany;
@@ -121,7 +141,7 @@ public class EditModel : PageModel
             RecipientEmail = recipientEmail;
 
             _logger.LogInformation(
-                "Loaded index fields for DocuWare document {DocumentId}.",
+                "Loaded editable index fields for DocuWare document {DocumentId}.",
                 DocumentId);
 
             return Page();
@@ -138,15 +158,32 @@ public class EditModel : PageModel
 
             return Page();
         }
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogError(
+                ex,
+                "DocuWare request failed while loading document {DocumentId}.",
+                DocumentId);
+
+            ErrorMessage =
+                "Unable to load the existing document details from DocuWare. Please try again.";
+
+            return Page();
+        }
         catch (Exception ex)
         {
             _logger.LogError(
                 ex,
-                "Unable to load index fields for document {DocumentId}.",
+                "Unable to load index fields for DocuWare document {DocumentId}.",
                 DocumentId);
 
             ErrorMessage =
-                "Unable to load the existing document details from DocuWare. Please check the application logs.";
+                "Unable to load the existing document details from DocuWare. Please try again.";
 
             return Page();
         }
@@ -164,7 +201,35 @@ public class EditModel : PageModel
             return BadRequest();
         }
 
-        ReturnSearch = ReturnSearch?.Trim();
+        ReturnSearch = NormalizeReturnSearch(ReturnSearch);
+
+        if (ReturnSearch?.Length > MaximumReturnSearchLength)
+        {
+            return BadRequest("The return search value is too long.");
+        }
+
+        // -------------------------------------------------
+        // NORMALISE INPUT
+        // -------------------------------------------------
+
+        DocumentType = DocumentType?.Trim();
+        RecipientCompany = RecipientCompany?.Trim();
+        RecipientName = RecipientName?.Trim();
+        RecipientEmail = RecipientEmail?.Trim();
+
+        // -------------------------------------------------
+        // VALIDATE TEXT INPUT
+        // -------------------------------------------------
+
+        if (ContainsControlCharacters(DocumentType) ||
+            ContainsControlCharacters(RecipientCompany) ||
+            ContainsControlCharacters(RecipientName) ||
+            ContainsControlCharacters(RecipientEmail))
+        {
+            ModelState.AddModelError(
+                string.Empty,
+                "Document details contain invalid characters.");
+        }
 
         if (!ModelState.IsValid)
         {
@@ -174,18 +239,43 @@ public class EditModel : PageModel
             return Page();
         }
 
+        // -------------------------------------------------
+        // VALIDATE REQUEST DATE
+        // -------------------------------------------------
+
+        if (RequestDate.HasValue &&
+            (RequestDate.Value.Year < 1900 ||
+             RequestDate.Value.Year > 2200))
+        {
+            ModelState.AddModelError(
+                nameof(RequestDate),
+                "Please enter a valid request date.");
+
+            ErrorMessage =
+                "The request date is outside the permitted range.";
+
+            return Page();
+        }
+
         try
         {
-            var accessToken =
-                await HttpContext.GetTokenAsync("access_token");
+            // -------------------------------------------------
+            // RETRIEVE USER'S DOCUWARE ACCESS TOKEN
+            // -------------------------------------------------
 
-            if (string.IsNullOrWhiteSpace(accessToken))
+            var accessToken = await GetValidatedAccessTokenAsync();
+
+            if (accessToken == null)
             {
                 ErrorMessage =
                     "Your DocuWare session has expired. Please sign in again.";
 
                 return Page();
             }
+
+            // -------------------------------------------------
+            // BUILD INDEX FIELD UPDATE
+            // -------------------------------------------------
 
             var indexFields =
                 new Dictionary<string, string?>(
@@ -196,18 +286,22 @@ public class EditModel : PageModel
                             "yyyy-MM-dd",
                             CultureInfo.InvariantCulture),
 
-                    ["DOCUMENT_TYPE"] =
-                        DocumentType?.Trim(),
+                    ["DOCUMENT_TYPE"] = DocumentType,
 
-                    ["RECIPIENT_COMPANY"] =
-                        RecipientCompany?.Trim(),
+                    ["RECIPIENT_COMPANY"] = RecipientCompany,
 
-                    ["RECIPIENT_NAME"] =
-                        RecipientName?.Trim(),
+                    ["RECIPIENT_NAME"] = RecipientName,
 
-                    ["RECIPIENT_EMAIL"] =
-                        RecipientEmail?.Trim()
+                    ["RECIPIENT_EMAIL"] = RecipientEmail
                 };
+
+            _logger.LogInformation(
+                "Saving edited index fields for DocuWare document {DocumentId}.",
+                DocumentId);
+
+            // -------------------------------------------------
+            // UPDATE DOCUWARE
+            // -------------------------------------------------
 
             await _docuWareDocumentService.UpdateDocumentIndexFieldsAsync(
                 DocumentId.ToString(CultureInfo.InvariantCulture),
@@ -219,9 +313,16 @@ public class EditModel : PageModel
                 "Successfully saved edited index fields for DocuWare document {DocumentId}.",
                 DocumentId);
 
+            // -------------------------------------------------
+            // POST/REDIRECT/GET
+            // -------------------------------------------------
+
             return RedirectToPage(
-                "/Documents",
-                new { Search = ReturnSearch });
+                "/Documents/Index",
+                new
+                {
+                    Search = ReturnSearch
+                });
         }
         catch (UnauthorizedAccessException ex)
         {
@@ -243,15 +344,36 @@ public class EditModel : PageModel
                 DocumentId);
 
             ErrorMessage =
-                "DocuWare could not save your changes. Please check the application logs and try again.";
+                "DocuWare could not save your changes. Please try again.";
 
             return Page();
         }
         catch (OperationCanceledException)
             when (cancellationToken.IsCancellationRequested)
         {
+            throw;
+        }
+        catch (ArgumentException ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Invalid index-field values supplied for DocuWare document {DocumentId}.",
+                DocumentId);
+
             ErrorMessage =
-                "The save operation was cancelled. Please check the document details before trying again.";
+                "One or more document details are invalid. Please review the values and try again.";
+
+            return Page();
+        }
+        catch (InvalidOperationException ex)
+        {
+            _logger.LogError(
+                ex,
+                "DocuWare could not complete or verify the index-field update for document {DocumentId}.",
+                DocumentId);
+
+            ErrorMessage =
+                "DocuWare did not confirm that all document details were saved. Please check the document in DocuWare before trying again.";
 
             return Page();
         }
@@ -259,7 +381,7 @@ public class EditModel : PageModel
         {
             _logger.LogError(
                 ex,
-                "Unexpected error while saving document {DocumentId}.",
+                "Unexpected error while saving DocuWare document {DocumentId}.",
                 DocumentId);
 
             ErrorMessage =
@@ -267,5 +389,98 @@ public class EditModel : PageModel
 
             return Page();
         }
+    }
+
+    // =====================================================
+    // ACCESS TOKEN VALIDATION
+    // =====================================================
+
+    private async Task<string?> GetValidatedAccessTokenAsync()
+    {
+        var accessToken =
+            await HttpContext.GetTokenAsync("access_token");
+
+        if (string.IsNullOrWhiteSpace(accessToken))
+        {
+            return null;
+        }
+
+        if (accessToken.Length > MaximumAccessTokenLength ||
+            accessToken.Any(char.IsControl) ||
+            accessToken.Any(char.IsWhiteSpace))
+        {
+            _logger.LogWarning(
+                "An invalid DocuWare access token was found in the authenticated session.");
+
+            return null;
+        }
+
+        return accessToken;
+    }
+
+    // =====================================================
+    // INPUT VALIDATION HELPERS
+    // =====================================================
+
+    private static bool ContainsControlCharacters(string? value)
+    {
+        return value?.Any(char.IsControl) == true;
+    }
+
+    // =====================================================
+    // DATE HELPERS
+    // =====================================================
+
+    private static DateTime? ParseDocuWareDate(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        string[] formats =
+        {
+            "yyyy-MM-dd",
+            "yyyy-MM-ddTHH:mm:ss",
+            "yyyy-MM-ddTHH:mm:ssZ",
+            "yyyy-MM-ddTHH:mm:ss.fffZ",
+            "dd/MM/yyyy",
+            "MM/dd/yyyy"
+        };
+
+        if (DateTime.TryParseExact(
+            value.Trim(),
+            formats,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal,
+            out var parsedExact))
+        {
+            return parsedExact.Date;
+        }
+
+        if (DateTime.TryParse(
+            value.Trim(),
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.AssumeUniversal,
+            out var parsed))
+        {
+            return parsed.Date;
+        }
+
+        return null;
+    }
+
+    // =====================================================
+    // RETURN SEARCH HELPER
+    // =====================================================
+
+    private static string? NormalizeReturnSearch(string? returnSearch)
+    {
+        if (string.IsNullOrWhiteSpace(returnSearch))
+        {
+            return null;
+        }
+
+        return returnSearch.Trim();
     }
 }

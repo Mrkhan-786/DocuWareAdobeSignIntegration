@@ -17,24 +17,25 @@ public class AdobeAgreementWorkflow
     // ======================================================
 
     [Required]
-    [MaxLength(128)]
+    [StringLength(128, MinimumLength = 1)]
     public string AgreementId { get; set; } = string.Empty;
 
     [Required]
-    [MaxLength(450)]
+    [StringLength(450, MinimumLength = 1)]
     public string UserId { get; set; } = string.Empty;
 
     // Retained for compatibility with existing pages
     // and queries. Represents the first signer.
 
-    [MaxLength(255)]
+    [StringLength(255)]
     public string SignerName { get; set; } = string.Empty;
 
     [Required]
-    [MaxLength(320)]
+    [EmailAddress]
+    [StringLength(320, MinimumLength = 3)]
     public string SignerEmail { get; set; } = string.Empty;
 
-    [MaxLength(500)]
+    [StringLength(500)]
     public string Subject { get; set; } = string.Empty;
 
 
@@ -42,8 +43,8 @@ public class AdobeAgreementWorkflow
     // MULTI-RECIPIENT SIGNING CONFIGURATION
     // ======================================================
 
-    // JSON containing all recipients configured
-    // for this Adobe Sign agreement.
+    // JSON containing all configured recipients.
+    // Validate JSON structure and recipient data before use.
 
     [Required]
     public string RecipientsJson { get; set; } = "[]";
@@ -53,7 +54,7 @@ public class AdobeAgreementWorkflow
     // Parallel
 
     [Required]
-    [MaxLength(30)]
+    [StringLength(30, MinimumLength = 1)]
     public string SigningOrderMode { get; set; } = "Sequential";
 
 
@@ -61,17 +62,9 @@ public class AdobeAgreementWorkflow
     // ADOBE SIGN ANCHOR FIELD CONFIGURATION
     // ======================================================
 
-    // JSON containing the configured Adobe Sign anchor
-    // fields used for automatic signature placement.
-    //
-    // Examples:
-    // Signature
-    // Name
-    // Date
-    // Initials
-    //
-    // The actual anchor definitions are managed by
-    // the Adobe Sign service.
+    // JSON containing configured Adobe Sign anchor fields.
+    // Validate JSON structure and allowed field types
+    // before processing or sending to Adobe.
 
     [Required]
     public string AnchorFieldsJson { get; set; } = "[]";
@@ -83,27 +76,20 @@ public class AdobeAgreementWorkflow
 
     // These identifiers refer to the original DocuWare
     // document selected by the employee.
-    //
-    // They must remain unchanged throughout the signing
-    // and archiving workflow.
-    //
-    // When replacing an existing DocuWare document,
-    // OriginalDocumentId must continue identifying
-    // the original document.
 
     [Required]
-    [MaxLength(100)]
+    [StringLength(100, MinimumLength = 1)]
     public string OriginalDocumentId { get; set; } = string.Empty;
 
     [Required]
-    [MaxLength(100)]
+    [StringLength(100, MinimumLength = 1)]
     public string FileCabinetId { get; set; } = string.Empty;
 
-    [MaxLength(100)]
+    [StringLength(100)]
     public string? SectionId { get; set; }
 
     [Required]
-    [MaxLength(255)]
+    [StringLength(255, MinimumLength = 1)]
     public string FileName { get; set; } = string.Empty;
 
 
@@ -120,20 +106,14 @@ public class AdobeAgreementWorkflow
     // Completed
     // Failed
     //
-    // Signed:
-    // Adobe confirms that all required signatures
-    // have been completed.
+    // Adobe signing completion does not mean that
+    // the document has been successfully archived.
     //
-    // Completed:
-    // The signed PDF has also been successfully
-    // saved into DocuWare.
-    //
-    // IMPORTANT:
-    // Adobe SIGNED status alone must never set
-    // the application status to Completed.
+    // Completed must only be assigned after DocuWare
+    // confirms that the signed document was saved.
 
     [Required]
-    [MaxLength(50)]
+    [StringLength(50, MinimumLength = 1)]
     public string Status { get; set; } = "Preparing in Adobe";
 
 
@@ -143,13 +123,11 @@ public class AdobeAgreementWorkflow
 
     public DateTime SentAtUtc { get; set; } = DateTime.UtcNow;
 
-    // Only set after DocuWare confirms successful
-    // replacement/save of the signed document.
+    // Set after DocuWare confirms successful saving.
 
     public DateTime? CompletedAtUtc { get; set; }
 
-    // Only set after DocuWare confirms successful
-    // archival.
+    // Set after DocuWare confirms successful archiving.
 
     public DateTime? ArchivedAtUtc { get; set; }
 
@@ -162,13 +140,13 @@ public class AdobeAgreementWorkflow
 
     /// <summary>
     /// Indicates whether this workflow has been moved
-    /// from the File Cabinet to the Recycle Bin.
+    /// to the application's recycle bin.
     /// </summary>
     public bool IsDeleted { get; set; } = false;
 
     /// <summary>
-    /// UTC timestamp recording when the workflow was
-    /// moved to the Recycle Bin.
+    /// UTC timestamp recording when the workflow
+    /// was moved to the recycle bin.
     /// </summary>
     public DateTime? DeletedAtUtc { get; set; }
 
@@ -180,10 +158,10 @@ public class AdobeAgreementWorkflow
     // Identifies the DocuWare document confirmed
     // as successfully saved.
     //
-    // When replacing the original document, this
-    // should normally remain the original document ID.
+    // When replacing an existing document, this will
+    // normally remain the original document ID.
 
-    [MaxLength(100)]
+    [StringLength(100)]
     public string? ArchivedDocumentId { get; set; }
 
 
@@ -191,16 +169,21 @@ public class AdobeAgreementWorkflow
     // LOCAL SIGNED PDF STORAGE
     // ======================================================
 
-    // Tracks a local/staged copy of the signed PDF.
+    // Tracks a local or staged copy of the signed PDF.
     //
-    // Local storage alone does NOT mean the document
-    // has successfully been archived in DocuWare.
+    // This path must only be set by trusted server-side
+    // code. Never accept a filesystem path directly
+    // from a client request.
+    //
+    // Local storage alone does not mean DocuWare
+    // archiving succeeded.
 
-    [MaxLength(2048)]
+    [StringLength(2048)]
     public string? SignedPdfPath { get; set; }
 
     public DateTime? SignedPdfSavedAtUtc { get; set; }
 
+    [Range(1, long.MaxValue)]
     public long? SignedPdfSizeBytes { get; set; }
 
 
@@ -216,14 +199,13 @@ public class AdobeAgreementWorkflow
     // Failed
     //
     // Saved must only be assigned after DocuWare
-    // confirms that the document replacement/save
-    // operation has succeeded.
+    // confirms the document save/replacement operation.
 
     [Required]
-    [MaxLength(50)]
+    [StringLength(50, MinimumLength = 1)]
     public string DocuWareArchiveStatus { get; set; } = "Not saved";
 
-    [MaxLength(4000)]
+    [StringLength(4000)]
     public string? DocuWareArchiveError { get; set; }
 
 
@@ -234,11 +216,12 @@ public class AdobeAgreementWorkflow
     // These properties are exclusively for the
     // DocuWare archive operation.
     //
-    // Ordinary Adobe webhook synchronization must
-    // not mark the document as archived.
+    // Webhook status updates must not independently
+    // mark a document as archived.
 
     public bool ArchiveInProgress { get; set; }
 
+    [Range(0, int.MaxValue)]
     public int ArchiveAttempts { get; set; }
 
     public DateTime? LastArchiveAttemptUtc { get; set; }
@@ -248,7 +231,7 @@ public class AdobeAgreementWorkflow
     // FAILURE TRACKING
     // ======================================================
 
-    [MaxLength(4000)]
+    [StringLength(4000)]
     public string? FailureMessage { get; set; }
 
 
@@ -257,13 +240,12 @@ public class AdobeAgreementWorkflow
     // ======================================================
 
     /// <summary>
-    /// Indicates that the signed document has been
-    /// successfully saved into DocuWare.
+    /// Indicates that DocuWare has confirmed that
+    /// the signed document was successfully archived.
     ///
-    /// Local PDF storage and Adobe SIGNED status
-    /// alone are not sufficient.
+    /// Adobe signing completion or local PDF storage
+    /// alone is not sufficient.
     /// </summary>
-
     public bool IsArchived =>
         ArchivedAtUtc.HasValue &&
         !string.IsNullOrWhiteSpace(ArchivedDocumentId) &&
@@ -275,9 +257,8 @@ public class AdobeAgreementWorkflow
 
     /// <summary>
     /// Indicates that the complete workflow has
-    /// been successfully archived in DocuWare.
+    /// successfully finished its DocuWare archive step.
     /// </summary>
-
     public bool IsCompleted =>
         IsArchived &&
         CompletedAtUtc.HasValue &&
@@ -293,7 +274,6 @@ public class AdobeAgreementWorkflow
     ///
     /// This does not mean DocuWare archiving succeeded.
     /// </summary>
-
     public bool IsAvailableInFileCabinet =>
         !string.IsNullOrWhiteSpace(SignedPdfPath) &&
         SignedPdfSavedAtUtc.HasValue &&
@@ -303,10 +283,8 @@ public class AdobeAgreementWorkflow
 
     /// <summary>
     /// Indicates that Adobe has completed signing,
-    /// but the signed PDF has not yet been confirmed
-    /// as saved in DocuWare.
+    /// but DocuWare archiving has not yet been confirmed.
     /// </summary>
-
     public bool IsSignedAwaitingDocuWareSave =>
         string.Equals(
             Status,

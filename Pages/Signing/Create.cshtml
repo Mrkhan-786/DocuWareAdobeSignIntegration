@@ -1,4 +1,4 @@
-@page
+@page "/Signing/SendForSignature"
 @model DocuWareAdobeSignIntegration.Pages.Signing.SendForSignatureModel
 
 @{
@@ -9,13 +9,26 @@
     var hasPendingUpload =
         !string.IsNullOrWhiteSpace(Model.PendingUploadToken) &&
         !string.IsNullOrWhiteSpace(Model.PendingUploadFileName);
+
+    var hasSelectedLayout = Model.SelectedLayout != null;
+
+    var hasConfiguredLayout = Model.HasConfiguredLayout;
+
+    var displayFileName = hasPendingUpload
+        ? Model.PendingUploadFileName
+        : Model.SelectedLayout?.TemplateName ?? "No document selected";
 }
 
 <style>
+    /* =========================================
+           SEND FOR SIGNATURE - CHARCOAL + BLUE THEME
+        ========================================= */
+
     .signing-page {
         width: 100%;
         max-width: 100%;
         min-width: 0;
+        color: #f4f6fb;
     }
 
         .signing-page .signing-header {
@@ -25,17 +38,22 @@
             .signing-page .signing-header h2 {
                 margin-bottom: 8px;
                 color: #fff;
+                font-weight: 700;
+                letter-spacing: -.03em;
             }
 
             .signing-page .signing-header p {
                 margin-bottom: 0;
-                color: #a3a8bd;
+                color: #a5afc2;
             }
 
         .signing-page .sp-steps {
             width: 100%;
             padding: 24px;
             margin-bottom: 20px;
+            background: linear-gradient(145deg, #202838, #141b28);
+            border: 1px solid rgba(255,255,255,.09);
+            box-shadow: 0 14px 35px rgba(0,0,0,.22);
         }
 
         .signing-page .sp-steps-title {
@@ -47,7 +65,7 @@
 
         .signing-page .sp-steps-list {
             display: grid !important;
-            grid-template-columns: repeat(5, minmax(0, 1fr)) !important;
+            grid-template-columns: repeat(4, minmax(0, 1fr)) !important;
             align-items: start;
             gap: 14px;
             width: 100%;
@@ -70,10 +88,10 @@
             flex: 0 0 40px;
             width: 40px;
             height: 40px;
-            border: 1px solid rgba(255,255,255,.20);
+            border: 1px solid rgba(255,255,255,.16);
             border-radius: 50%;
-            background: rgba(255,255,255,.07);
-            color: #c4c7d6;
+            background: rgba(255,255,255,.045);
+            color: #b8c3d7;
             font-size: 14px;
             font-weight: 700;
             transition: all .3s ease;
@@ -82,7 +100,7 @@
         .signing-page .sp-step-label {
             display: block;
             max-width: 100%;
-            color: #a3a8bd;
+            color: #9ca8bd;
             font-size: 12px;
             font-weight: 600;
             line-height: 1.4;
@@ -90,30 +108,33 @@
         }
 
         .signing-page .sp-step.active .sp-step-number {
-            background: rgba(155,123,255,.24);
-            border-color: #9b7bff;
-            color: #d5c7ff;
-            box-shadow: 0 0 0 5px rgba(155,123,255,.10), 0 0 20px rgba(155,123,255,.15);
+            background: rgba(67,143,255,.20);
+            border-color: #438fff;
+            color: #a9ceff;
+            box-shadow: 0 0 0 5px rgba(67,143,255,.10);
         }
 
         .signing-page .sp-step.active .sp-step-label {
-            color: #c9b8ff;
+            color: #91bdff;
         }
 
         .signing-page .sp-step.completed .sp-step-number {
-            background: rgba(46,204,143,.17);
-            border-color: rgba(46,204,143,.65);
-            color: #86efac;
+            background: rgba(53,214,160,.15);
+            border-color: rgba(53,214,160,.55);
+            color: #67e4b4;
         }
 
         .signing-page .sp-step.completed .sp-step-label {
-            color: #86efac;
+            color: #67e4b4;
         }
 
         .signing-page .signing-card {
             width: 100%;
             min-width: 0;
             padding: 26px;
+            background: linear-gradient(145deg, #1b2231, #111722);
+            border: 1px solid rgba(255,255,255,.09);
+            box-shadow: 0 18px 45px rgba(0,0,0,.25);
         }
 
             .signing-page .signing-card section {
@@ -137,7 +158,7 @@
 
             .signing-page .sp-heading p {
                 margin: 0;
-                color: #a3a8bd;
+                color: #a5afc2;
                 font-size: 13px;
             }
 
@@ -148,10 +169,10 @@
             flex: 0 0 40px;
             width: 40px;
             height: 40px;
-            border: 1px solid rgba(155,123,255,.22);
+            border: 1px solid rgba(67,143,255,.30);
             border-radius: 12px;
-            background: rgba(155,123,255,.12);
-            color: #c9b8ff;
+            background: rgba(67,143,255,.12);
+            color: #91bdff;
             font-size: 19px;
         }
 
@@ -165,18 +186,16 @@
             width: 100%;
             min-height: 205px;
             padding: 26px;
-            border: 1px dashed rgba(167,139,250,.48);
+            border: 1px dashed rgba(67,143,255,.48);
             border-radius: 16px;
-            background: rgba(255,255,255,.035);
-            cursor: default;
-            transition: background .25s ease, border-color .25s ease, box-shadow .25s ease;
+            background: rgba(255,255,255,.025);
+            transition: background .25s ease, border-color .25s ease;
         }
 
-            .signing-page .upload-zone:hover,
             .signing-page .upload-zone.drag-over {
-                border-color: #a78bfa;
-                background: rgba(139,92,246,.09);
-                box-shadow: inset 0 0 25px rgba(139,92,246,.05);
+                border-color: #438fff;
+                background: rgba(67,143,255,.10);
+                box-shadow: inset 0 0 0 1px rgba(67,143,255,.12);
             }
 
         .signing-page .upload-icon {
@@ -185,10 +204,10 @@
             justify-content: center;
             width: 48px;
             height: 48px;
-            border: 1px solid rgba(155,123,255,.25);
+            border: 1px solid rgba(67,143,255,.30);
             border-radius: 14px;
-            background: rgba(155,123,255,.13);
-            color: #c9b8ff;
+            background: rgba(67,143,255,.13);
+            color: #91bdff;
             font-size: 24px;
         }
 
@@ -201,7 +220,7 @@
 
         .signing-page .upload-zone p {
             margin: 0;
-            color: #a3a8bd;
+            color: #a5afc2;
             font-size: 13px;
         }
 
@@ -217,20 +236,19 @@
             margin-top: 5px;
             padding: 10px 17px;
             border-radius: 11px;
-            color: #c9b8ff;
-            background: rgba(155,123,255,.09);
-            border: 1px solid rgba(155,123,255,.45);
+            color: #9dc5ff;
+            background: rgba(67,143,255,.10);
+            border: 1px solid rgba(67,143,255,.40);
             font-size: 13px;
             font-weight: 600;
             cursor: pointer;
-            transition: background .25s ease, border-color .25s ease, transform .25s ease;
+            transition: background .2s ease, border-color .2s ease, color .2s ease;
         }
 
             .signing-page .upload-browse-btn:hover {
                 color: #fff;
-                background: rgba(155,123,255,.22);
-                border-color: #9b7bff;
-                transform: translateY(-2px);
+                background: rgba(67,143,255,.22);
+                border-color: #438fff;
             }
 
         .signing-page .selected-file {
@@ -240,10 +258,10 @@
             width: 100%;
             margin-top: 14px;
             padding: 13px 16px;
-            border: 1px solid rgba(46,204,143,.30);
+            border: 1px solid rgba(53,214,160,.28);
             border-radius: 12px;
-            background: rgba(46,204,143,.08);
-            color: #8ee8c4;
+            background: rgba(53,214,160,.07);
+            color: #8ceac7;
             font-size: 13px;
             overflow-wrap: anywhere;
         }
@@ -253,15 +271,11 @@
                 font-size: 19px;
             }
 
-        .signing-page #selectedFileName {
-            overflow-wrap: anywhere;
-        }
-
         .signing-page .upload-help,
-        .signing-page .anchor-help {
+        .signing-page .field-help {
             display: block;
             margin-top: 8px;
-            color: #a3a8bd;
+            color: #a5afc2;
             font-size: 12px;
             line-height: 1.6;
         }
@@ -269,7 +283,7 @@
         .signing-page .file-error {
             display: block;
             margin-top: 8px;
-            color: #ff8a95;
+            color: #ff8996;
             font-size: 12px;
         }
 
@@ -282,12 +296,12 @@
             width: 100%;
             margin: 30px 0;
             border: 0;
-            border-top: 1px solid rgba(255,255,255,.12);
+            border-top: 1px solid rgba(255,255,255,.09);
             opacity: 1;
         }
 
         .signing-page .form-label {
-            color: #c4c7d6;
+            color: #c5cede;
             font-size: 13px;
             font-weight: 600;
             margin-bottom: 8px;
@@ -297,9 +311,9 @@
         .signing-page .form-select {
             width: 100%;
             min-width: 0;
-            color: #f3f4f8;
-            background-color: rgba(255,255,255,.05);
-            border: 1px solid rgba(255,255,255,.12);
+            color: #f4f6fb;
+            background-color: rgba(255,255,255,.045);
+            border: 1px solid rgba(255,255,255,.11);
             border-radius: 12px;
             padding: 11px 13px;
             font-size: 13px;
@@ -308,18 +322,18 @@
             .signing-page .form-control:focus,
             .signing-page .form-select:focus {
                 color: #fff;
-                background-color: rgba(255,255,255,.08);
-                border-color: rgba(155,123,255,.75);
-                box-shadow: 0 0 0 3px rgba(155,123,255,.15);
+                background-color: rgba(255,255,255,.075);
+                border-color: rgba(67,143,255,.75);
+                box-shadow: 0 0 0 3px rgba(67,143,255,.13);
             }
 
             .signing-page .form-control::placeholder {
-                color: #858ba0;
+                color: #8490a6;
             }
 
             .signing-page .form-select option {
-                color: #222;
-                background: #fff;
+                color: #f4f6fb;
+                background: #171e2c;
             }
 
         .signing-page input[type="date"].form-control {
@@ -342,9 +356,9 @@
         .signing-page .adobe-panel {
             width: 100%;
             padding: 20px;
-            border: 1px solid rgba(155,123,255,.22);
+            border: 1px solid rgba(67,143,255,.23);
             border-radius: 15px;
-            background: rgba(155,123,255,.055);
+            background: linear-gradient(145deg, rgba(67,143,255,.075), rgba(67,143,255,.025));
         }
 
             .signing-page .adobe-panel h5 {
@@ -356,7 +370,7 @@
 
             .signing-page .adobe-panel > p {
                 margin: 0 0 18px;
-                color: #a3a8bd;
+                color: #a5afc2;
                 font-size: 12px;
                 line-height: 1.6;
             }
@@ -365,10 +379,16 @@
             width: 100%;
             margin-bottom: 16px;
             padding: 19px;
-            border: 1px solid rgba(255,255,255,.12);
+            border: 1px solid rgba(255,255,255,.10);
             border-radius: 14px;
-            background: rgba(255,255,255,.035);
+            background: rgba(255,255,255,.025);
+            transition: border-color .25s ease, background .25s ease;
         }
+
+            .signing-page .signer-card:hover {
+                background: rgba(255,255,255,.04);
+                border-color: rgba(67,143,255,.25);
+            }
 
             .signing-page .signer-card:last-child {
                 margin-bottom: 0;
@@ -397,22 +417,22 @@
             height: 27px;
             margin-right: 8px;
             border-radius: 8px;
-            color: #d5c7ff;
-            background: rgba(155,123,255,.17);
+            color: #a6caff;
+            background: rgba(67,143,255,.16);
         }
 
         .signing-page .signer-remove {
             color: #ff9ba4;
-            background: rgba(255,93,108,.08);
-            border: 1px solid rgba(255,93,108,.25);
+            background: rgba(255,93,108,.07);
+            border: 1px solid rgba(255,93,108,.24);
             border-radius: 8px;
             padding: 6px 10px;
             font-size: 12px;
             cursor: pointer;
         }
 
-            .signing-page .signer-remove:hover {
-                background: rgba(255,93,108,.17);
+            .signing-page .signer-remove:hover:not(:disabled) {
+                background: rgba(255,93,108,.16);
             }
 
             .signing-page .signer-remove:disabled {
@@ -422,21 +442,126 @@
 
         .signing-page .date-value-panel {
             padding: 13px;
-            border: 1px solid rgba(155,123,255,.18);
+            border: 1px solid rgba(67,143,255,.20);
             border-radius: 12px;
-            background: rgba(155,123,255,.045);
+            background: rgba(67,143,255,.045);
         }
 
             .signing-page .date-value-panel .form-label {
-                color: #d5c7ff;
+                color: #a9caff;
             }
+
+        .signing-page .layout-panel {
+            width: 100%;
+            padding: 20px;
+            border: 1px solid rgba(67,143,255,.24);
+            border-radius: 15px;
+            background: linear-gradient(145deg, rgba(67,143,255,.075), rgba(67,143,255,.025));
+        }
+
+            .signing-page .layout-panel h5 {
+                margin: 0 0 8px;
+                color: #fff;
+                font-size: 15px;
+                font-weight: 650;
+            }
+
+            .signing-page .layout-panel p {
+                margin: 0;
+                color: #a5afc2;
+                font-size: 12px;
+                line-height: 1.6;
+            }
+
+        .signing-page .layout-file {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+            margin-top: 17px;
+            padding: 13px;
+            border: 1px solid rgba(255,255,255,.10);
+            border-radius: 11px;
+            background: rgba(255,255,255,.035);
+            color: #f4f6fb;
+            overflow-wrap: anywhere;
+        }
+
+            .signing-page .layout-file i {
+                color: #ff929b;
+                font-size: 24px;
+                flex-shrink: 0;
+            }
+
+        .signing-page .layout-actions {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 17px;
+        }
+
+        .signing-page .configure-button {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            gap: 9px;
+            min-height: 43px;
+            padding: 10px 18px;
+            color: #fff;
+            background: linear-gradient(135deg, #547eff, #258fff);
+            border: 0;
+            border-radius: 10px;
+            font-size: 13px;
+            font-weight: 650;
+            cursor: pointer;
+            box-shadow: 0 7px 20px rgba(67,143,255,.20);
+            transition: transform .25s ease, filter .25s ease, box-shadow .25s ease;
+        }
+
+            .signing-page .configure-button:hover:not(:disabled) {
+                filter: brightness(1.12);
+                transform: translateY(-2px);
+                box-shadow: 0 11px 25px rgba(67,143,255,.30);
+            }
+
+            .signing-page .configure-button:disabled {
+                opacity: .5;
+                cursor: not-allowed;
+            }
+
+        .signing-page .layout-status {
+            display: inline-flex;
+            align-items: center;
+            gap: 7px;
+            margin-top: 15px;
+            font-size: 12px;
+            font-weight: 650;
+        }
+
+            .signing-page .layout-status.ready {
+                color: #67e4b4;
+            }
+
+            .signing-page .layout-status.pending {
+                color: #f5c46c;
+            }
+
+        .signing-page .sender-note {
+            margin-top: 17px;
+            padding: 12px 14px;
+            border: 1px solid rgba(53,214,160,.20);
+            border-radius: 10px;
+            background: rgba(53,214,160,.055);
+            color: #a6e9cf;
+            font-size: 12px;
+            line-height: 1.6;
+        }
 
         .signing-page .review-panel {
             width: 100%;
             padding: 22px;
-            border: 1px solid rgba(255,255,255,.13);
+            border: 1px solid rgba(255,255,255,.11);
             border-radius: 16px;
-            background: rgba(255,255,255,.045);
+            background: rgba(255,255,255,.035);
         }
 
             .signing-page .review-panel h6 {
@@ -453,22 +578,18 @@
             gap: 16px;
             width: 100%;
             padding: 13px 0;
-            border-bottom: 1px solid rgba(255,255,255,.09);
+            border-bottom: 1px solid rgba(255,255,255,.085);
         }
 
-            .signing-page .review-row:last-child {
-                border-bottom: 0;
-            }
-
             .signing-page .review-row span:first-child {
-                color: #a3a8bd;
+                color: #a5afc2;
                 font-size: 13px;
                 font-weight: 600;
             }
 
             .signing-page .review-row span:last-child {
                 min-width: 0;
-                color: #f3f4f8;
+                color: #f4f6fb;
                 font-size: 13px;
                 text-align: right;
                 overflow-wrap: anywhere;
@@ -476,27 +597,23 @@
 
         .signing-page .review-signer {
             padding: 15px 0;
-            border-bottom: 1px solid rgba(255,255,255,.09);
+            border-bottom: 1px solid rgba(255,255,255,.085);
         }
-
-            .signing-page .review-signer:last-child {
-                border-bottom: 0;
-            }
 
             .signing-page .review-signer h6 {
                 margin-bottom: 10px;
-                color: #c9b8ff;
+                color: #91bdff;
             }
 
             .signing-page .review-signer p {
                 margin: 5px 0;
-                color: #f3f4f8;
+                color: #e6ebf5;
                 font-size: 13px;
                 overflow-wrap: anywhere;
             }
 
             .signing-page .review-signer strong {
-                color: #a3a8bd;
+                color: #a5afc2;
                 font-weight: 600;
             }
 
@@ -508,7 +625,7 @@
             gap: 12px;
             margin-top: 28px;
             padding-top: 20px;
-            border-top: 1px solid rgba(255,255,255,.10);
+            border-top: 1px solid rgba(255,255,255,.09);
         }
 
             .signing-page .form-actions .btn {
@@ -519,9 +636,15 @@
 
             .signing-page .form-actions .btn-primary {
                 color: #fff;
-                background: linear-gradient(135deg, #7b6bff, #4c8dff);
+                background: linear-gradient(135deg, #547eff, #258fff);
                 border: 0;
+                box-shadow: 0 7px 20px rgba(67,143,255,.20);
             }
+
+                .signing-page .form-actions .btn-primary:hover:not(:disabled) {
+                    filter: brightness(1.12);
+                    box-shadow: 0 10px 26px rgba(67,143,255,.30);
+                }
 
                 .signing-page .form-actions .btn-primary:disabled {
                     opacity: .7;
@@ -530,7 +653,7 @@
 
         .signing-page .text-danger,
         .signing-page .field-validation-error {
-            color: #ff8a95 !important;
+            color: #ff8996 !important;
             font-size: 12px;
         }
 
@@ -538,20 +661,26 @@
             border-radius: 13px;
         }
 
-        .signing-page .sender-note {
-            margin-top: 14px;
-            padding: 12px 14px;
-            border: 1px solid rgba(46,204,143,.2);
-            border-radius: 10px;
-            background: rgba(46,204,143,.06);
-            color: #a6e9cf;
-            font-size: 12px;
-            line-height: 1.6;
+        .signing-page .alert-warning {
+            background: rgba(245,181,68,.10);
+            border-color: rgba(245,181,68,.28);
+            color: #f6cf83;
+        }
+
+        .signing-page .alert-success {
+            background: rgba(53,214,160,.10);
+            border-color: rgba(53,214,160,.27);
+            color: #8ceac7;
+        }
+
+        .signing-page :focus-visible {
+            outline: 2px solid #75aaff;
+            outline-offset: 3px;
         }
 
     @@media (max-width: 760px) {
         .signing-page .sp-steps-list {
-            grid-template-columns: repeat(3, minmax(0, 1fr)) !important;
+            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
             row-gap: 22px;
         }
 
@@ -575,10 +704,6 @@
     }
 
     @@media (max-width: 420px) {
-        .signing-page .sp-steps-list {
-            grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
-        }
-
         .signing-page .upload-zone {
             padding: 19px;
         }
@@ -595,6 +720,23 @@
         .signing-page .signer-card {
             padding: 14px;
         }
+
+        .signing-page .layout-actions {
+            flex-direction: column;
+        }
+
+        .signing-page .configure-button {
+            width: 100%;
+        }
+    }
+
+    @@media (prefers-reduced-motion: reduce) {
+        .signing-page *,
+        .signing-page *::before,
+        .signing-page *::after {
+            animation: none !important;
+            transition: none !important;
+        }
     }
 </style>
 
@@ -603,15 +745,14 @@
     <div class="signing-header">
         <h2>Create a signing request</h2>
         <p>
-            Upload your document, add one or more signers and prepare
-            your Adobe Acrobat Sign agreement.
+            Upload your document, configure the signing fields,
+            add your signers and prepare your Adobe Acrobat Sign agreement.
         </p>
     </div>
 
-    <!-- FIVE-STEP PROGRESS INDICATOR -->
+    <!-- FOUR-STEP PROGRESS INDICATOR -->
 
     <div class="content-panel sp-steps">
-
         <div class="sp-steps-title">Signing process</div>
 
         <div class="sp-steps-list">
@@ -623,7 +764,7 @@
 
             <div class="sp-step" id="progressStep2">
                 <div class="sp-step-number">2</div>
-                <div class="sp-step-label">Document Details</div>
+                <div class="sp-step-label">Configure Fields</div>
             </div>
 
             <div class="sp-step" id="progressStep3">
@@ -633,11 +774,6 @@
 
             <div class="sp-step" id="progressStep4">
                 <div class="sp-step-number">4</div>
-                <div class="sp-step-label">Adobe Sign</div>
-            </div>
-
-            <div class="sp-step" id="progressStep5">
-                <div class="sp-step-number">5</div>
                 <div class="sp-step-label">Review and Send</div>
             </div>
 
@@ -652,6 +788,8 @@
 
             @Html.AntiForgeryToken()
 
+            <!-- PENDING UPLOAD AND LAYOUT REFERENCES -->
+
             <input type="hidden"
                    id="PendingUploadToken"
                    name="PendingUploadToken"
@@ -662,26 +800,28 @@
                    name="PendingUploadFileName"
                    value="@Model.PendingUploadFileName" />
 
+            <input type="hidden"
+                   id="DocumentLayoutId"
+                   name="DocumentLayoutId"
+                   value="@Model.DocumentLayoutId" />
+
             <div asp-validation-summary="ModelOnly"
-                 class="text-danger mb-3"></div>
+                 class="text-danger mb-3">
+            </div>
 
             <!-- STEP 1: UPLOAD PDF -->
 
             <section id="uploadSection">
 
                 <div class="sp-heading">
-
                     <div class="sp-icon">
                         <i class="bi bi-cloud-arrow-up"></i>
                     </div>
 
                     <div>
                         <h4>1. Upload PDF</h4>
-                        <p>
-                            Choose the document you want to send for signature.
-                        </p>
+                        <p>Choose the document you want to send for signature.</p>
                     </div>
-
                 </div>
 
                 <div class="upload-zone" id="uploadZone">
@@ -691,20 +831,18 @@
                     </div>
 
                     <h5>Drag and drop your PDF here</h5>
-
                     <p>Or browse your computer to select a document.</p>
 
                     <button type="button"
                             class="upload-browse-btn"
                             id="chooseFileButton">
-
                         <i class="bi bi-folder2-open"></i>
                         Browse for Documents
-
                     </button>
 
                     <input asp-for="UploadedFile"
                            type="file"
+                           accept=".pdf,application/pdf"
                            hidden
                            aria-label="Choose a PDF document" />
 
@@ -724,113 +862,319 @@
 
                 <span id="fileError"
                       class="file-error"
-                      role="alert"></span>
+                      role="alert">
+                </span>
 
                 <span asp-validation-for="UploadedFile"
-                      class="text-danger"></span>
+                      class="text-danger">
+                </span>
 
                 <small class="upload-help">
-                    Any valid PDF document is accepted, including scanned
-                    and image-based PDFs. Maximum file size: 10 MB.
+                    PDF documents only. Maximum file size: 10 MB.
                     The original unsigned document will be uploaded to
-                    DocuWare before the Adobe Sign agreement is created.
+                    DocuWare when the signing request is submitted.
                 </small>
 
             </section>
 
             <hr class="sp-divider" />
 
-            <!-- STEP 2: DOCUMENT DETAILS -->
+            <!-- STEP 2: SIGNER AND DOCUMENT FIELD CONFIGURATION -->
 
-            <section id="documentDetailsSection">
+            <section id="adobeSignSection">
 
                 <div class="sp-heading">
-
                     <div class="sp-icon">
-                        <i class="bi bi-file-earmark-text"></i>
+                        <i class="bi bi-pen"></i>
                     </div>
 
                     <div>
-                        <h4>2. Document Details</h4>
+                        <h4>2. Adobe Sign and Field Configuration</h4>
                         <p>
-                            Enter the document information and recipient contact details.
+                            Add your signers and position their fields
+                            directly on the PDF.
                         </p>
                     </div>
-
                 </div>
 
-                <div class="row g-3">
+                <div class="adobe-panel">
 
-                    <div class="col-md-6">
+                    <h5>
+                        <i class="bi bi-pen me-2"></i>
+                        Adobe Acrobat Sign — Signer Configuration
+                    </h5>
 
-                        <label asp-for="RequestDate" class="form-label">
-                            Request Date <span class="text-danger">*</span>
-                        </label>
+                    <p>
+                        Add the people who must sign this document.
+                        The account user creating this request is the sender
+                        and is not automatically added as a signer.
+                    </p>
 
-                        <input asp-for="RequestDate"
-                               type="date"
-                               class="form-control"
-                               required />
+                    <div class="row g-3 mb-4">
 
-                        <span asp-validation-for="RequestDate"
-                              class="text-danger"></span>
+                        <div class="col-md-6">
+
+                            <label for="signerCount" class="form-label">
+                                Number of Signers
+                                <span class="text-danger">*</span>
+                            </label>
+
+                            <select id="signerCount"
+                                    name="SignerCount"
+                                    class="form-select">
+
+                                @for (var i = 1; i <= 10; i++)
+                                {
+                                    if (i == initialSignerCount)
+                                    {
+                                        <option value="@i" selected>
+                                            @i @(i == 1 ? "Signer" : "Signers")
+                                        </option>
+                                    }
+                                    else
+                                    {
+                                        <option value="@i">
+                                            @i @(i == 1 ? "Signer" : "Signers")
+                                        </option>
+                                    }
+                                }
+
+                            </select>
+
+                            <small class="field-help">
+                                You can add between 1 and 10 signers.
+                            </small>
+
+                        </div>
+
+                        <div class="col-md-6">
+
+                            <label asp-for="SigningOrderMode"
+                                   class="form-label">
+                                Signing Order
+                                <span class="text-danger">*</span>
+                            </label>
+
+                            <select asp-for="SigningOrderMode"
+                                    class="form-select"
+                                    required>
+
+                                <option value="Sequential">
+                                    Sequential — one signer after another
+                                </option>
+
+                                <option value="Parallel">
+                                    Parallel — all signers at the same time
+                                </option>
+
+                            </select>
+
+                            <span asp-validation-for="SigningOrderMode"
+                                  class="text-danger">
+                            </span>
+
+                        </div>
 
                     </div>
 
-                    <div class="col-md-6">
+                    <!-- SIGNERS -->
 
-                        <label asp-for="DocumentType" class="form-label">
-                            Document Type <span class="text-danger">*</span>
-                        </label>
+                    <div id="signersContainer">
 
-                        <input asp-for="DocumentType"
-                               class="form-control"
-                               placeholder="Enter document type"
-                               required />
+                        @for (var i = 0; i < initialSignerCount; i++)
+                        {
+                            var signer = Model.Signers != null &&
+                                         Model.Signers.Count > i
+                                ? Model.Signers[i]
+                                : new DocuWareAdobeSignIntegration.Pages.Signing.SignerFormInput();
 
-                        <span asp-validation-for="DocumentType"
-                              class="text-danger"></span>
+                            <div class="signer-card"
+                                 data-signer-index="@i">
+
+                                <div class="signer-card-header">
+
+                                    <h6>
+                                        <span class="signer-number">@(i + 1)</span>
+                                        Signer @(i + 1)
+                                    </h6>
+
+                                    <button type="button"
+                                            class="signer-remove"
+                                            data-remove-signer
+                                            disabled="@(initialSignerCount == 1)">
+                                        <i class="bi bi-trash me-1"></i>
+                                        Remove
+                                    </button>
+
+                                </div>
+
+                                <div class="row g-3">
+
+                                    <div class="col-md-6">
+
+                                        <label class="form-label"
+                                               for="Signers_@(i)__Name">
+                                            Full Name
+                                            <span class="text-danger">*</span>
+                                        </label>
+
+                                        <input name="Signers[@i].Name"
+                                               id="Signers_@(i)__Name"
+                                               value="@signer.Name"
+                                               class="form-control signer-name"
+                                               type="text"
+                                               maxlength="200"
+                                               placeholder="Enter signer's full name"
+                                               required />
+
+                                        <span class="text-danger"
+                                              data-valmsg-for="Signers[@i].Name"
+                                              data-valmsg-replace="true">
+                                        </span>
+
+                                    </div>
+
+                                    <div class="col-md-6">
+
+                                        <label class="form-label"
+                                               for="Signers_@(i)__Email">
+                                            Email Address
+                                            <span class="text-danger">*</span>
+                                        </label>
+
+                                        <input name="Signers[@i].Email"
+                                               id="Signers_@(i)__Email"
+                                               value="@signer.Email"
+                                               class="form-control signer-email"
+                                               type="email"
+                                               maxlength="320"
+                                               placeholder="name@example.com"
+                                               required />
+
+                                        <span class="text-danger"
+                                              data-valmsg-for="Signers[@i].Email"
+                                              data-valmsg-replace="true">
+                                        </span>
+
+                                    </div>
+
+                                    <div class="col-md-6">
+
+                                        <div class="date-value-panel">
+
+                                            <label class="form-label"
+                                                   for="Signers_@(i)__DateFieldValue">
+                                                <i class="bi bi-calendar-event me-1"></i>
+                                                Date to Prefill
+                                                <span class="text-muted">(Optional)</span>
+                                            </label>
+
+                                            <input name="Signers[@i].DateFieldValue"
+                                                   id="Signers_@(i)__DateFieldValue"
+                                                   value="@signer.DateFieldValue"
+                                                   class="form-control signer-date-value"
+                                                   type="date"
+                                                   aria-label="Select a date to prefill for signer @(i + 1)" />
+
+                                            <small class="field-help">
+                                                Select a date to prefill in the
+                                                configured date field. Leave
+                                                blank when the signer should
+                                                enter the date themselves.
+                                            </small>
+
+                                        </div>
+
+                                    </div>
+
+                                </div>
+
+                            </div>
+                        }
 
                     </div>
 
-                    <div class="col-md-6">
+                    <hr class="sp-divider" />
 
-                        <label asp-for="RecipientCompany" class="form-label">
-                            Recipient Company <span class="text-danger">*</span>
-                        </label>
+                    <!-- DOCUMENT LAYOUT CONFIGURATION -->
 
-                        <input asp-for="RecipientCompany"
-                               class="form-control"
-                               placeholder="Enter the recipient's company"
-                               required />
+                    <div class="layout-panel">
 
-                        <span asp-validation-for="RecipientCompany"
-                              class="text-danger"></span>
+                        <h5>
+                            <i class="bi bi-layout-text-window-reverse me-2"></i>
+                            Document Field Placement
+                        </h5>
 
-                    </div>
+                        <p>
+                            Position signature, initials, name, date and other
+                            required fields directly on the uploaded PDF.
+                            Assign each field to the correct signer.
+                        </p>
 
-                    <div class="col-md-6">
+                        <div class="layout-file">
 
-                        <label asp-for="RecipientEmail" class="form-label">
-                            Recipient Email Address <span class="text-danger">*</span>
-                        </label>
+                            <i class="bi bi-file-earmark-pdf"></i>
 
-                        <input asp-for="RecipientEmail"
-                               type="email"
-                               class="form-control"
-                               maxlength="320"
-                               placeholder="contact@example.com"
-                               required />
+                            <div class="flex-grow-1 min-w-0">
+                                <strong id="layoutFileName">@displayFileName</strong>
 
-                        <span asp-validation-for="RecipientEmail"
-                              class="text-danger"></span>
+                                <div class="field-help">
+                                    Uploaded PDF template
+                                </div>
+                            </div>
 
-                        <small class="anchor-help">
-                            Contact email associated with the recipient company.
-                            Signing invitations are sent to the signer email
-                            addresses configured in the Adobe Sign step.
+                        </div>
+
+                        <div id="layoutStatus"
+                             class="layout-status @(hasConfiguredLayout ? "ready" : "pending")"
+                             data-configured="@hasConfiguredLayout.ToString().ToLowerInvariant()">
+
+                            @if (hasConfiguredLayout)
+                            {
+                                <i class="bi bi-check-circle-fill"></i>
+                                <span>Document fields configured successfully</span>
+                            }
+                            else
+                            {
+                                <i class="bi bi-exclamation-circle"></i>
+                                <span>Document fields need to be configured</span>
+                            }
+
+                        </div>
+
+                        <div class="layout-actions">
+
+                            <button type="submit"
+                                    asp-page-handler="ConfigureFields"
+                                    class="configure-button"
+                                    id="configureFieldsButton"
+                                    data-action="configure"
+                                    formnovalidate>
+
+                                <i class="bi bi-arrows-move"></i>
+
+                                @(hasConfiguredLayout
+                                    ? "Edit Fields on PDF"
+                                    : "Configure Fields on PDF")
+
+                            </button>
+
+                        </div>
+
+                        <small class="field-help">
+                            Saving the document layout does not create or send
+                            an Adobe Sign agreement. You will return here to
+                            complete and submit your signing request.
                         </small>
 
+                    </div>
+
+                    <div class="sender-note">
+                        <i class="bi bi-info-circle me-1"></i>
+
+                        The visual document layout determines where Adobe Sign
+                        places each signer's fields. The signing invitations
+                        are sent only after the signing request is submitted.
                     </div>
 
                 </div>
@@ -862,7 +1206,8 @@
                 <div class="mb-3">
 
                     <label asp-for="EmailSubject" class="form-label">
-                        Email Subject <span class="text-danger">*</span>
+                        Email Subject
+                        <span class="text-danger">*</span>
                     </label>
 
                     <input asp-for="EmailSubject"
@@ -871,7 +1216,8 @@
                            required />
 
                     <span asp-validation-for="EmailSubject"
-                          class="text-danger"></span>
+                          class="text-danger">
+                    </span>
 
                 </div>
 
@@ -887,7 +1233,8 @@
                               placeholder="Enter a message or instructions for the signers..."></textarea>
 
                     <span asp-validation-for="Message"
-                          class="text-danger"></span>
+                          class="text-danger">
+                    </span>
 
                 </div>
 
@@ -895,337 +1242,7 @@
 
             <hr class="sp-divider" />
 
-            <!-- STEP 4: ADOBE SIGN CONFIGURATION -->
-
-            <section id="adobeSignSection">
-
-                <div class="sp-heading">
-
-                    <div class="sp-icon">
-                        <i class="bi bi-pen"></i>
-                    </div>
-
-                    <div>
-                        <h4>4. Adobe Sign</h4>
-                        <p>
-                            Configure your signers, signing order and automatic
-                            signature field placement.
-                        </p>
-                    </div>
-
-                </div>
-
-                <div class="adobe-panel">
-
-                    <h5>
-                        <i class="bi bi-pen me-2"></i>
-                        Adobe Acrobat Sign — Signer Configuration
-                    </h5>
-
-                    <p>
-                        Add the people who must sign this document.
-                        The account user creating this request is the sender
-                        and is not automatically added as a signer.
-                    </p>
-
-                    <div class="row g-3 mb-4">
-
-                        <div class="col-md-6">
-
-                            <label for="signerCount" class="form-label">
-                                Number of Signers <span class="text-danger">*</span>
-                            </label>
-
-                            <select id="signerCount"
-                                    name="SignerCount"
-                                    class="form-select">
-
-                                @for (var i = 1; i <= 10; i++)
-                                {
-                                    if (i == initialSignerCount)
-                                    {
-                                        <option value="@i" selected>
-                                            @i @(i == 1 ? "Signer" : "Signers")
-                                        </option>
-                                    }
-                                    else
-                                    {
-                                        <option value="@i">
-                                            @i @(i == 1 ? "Signer" : "Signers")
-                                        </option>
-                                    }
-                                }
-
-                            </select>
-
-                            <small class="anchor-help">
-                                You can add between 1 and 10 signers.
-                            </small>
-
-                        </div>
-
-                        <div class="col-md-6">
-
-                            <label asp-for="SigningOrderMode" class="form-label">
-                                Signing Order <span class="text-danger">*</span>
-                            </label>
-
-                            <select asp-for="SigningOrderMode"
-                                    class="form-select"
-                                    required>
-
-                                <option value="Sequential">
-                                    Sequential — one signer after another
-                                </option>
-
-                                <option value="Parallel">
-                                    Parallel — all signers at the same time
-                                </option>
-
-                            </select>
-
-                            <span asp-validation-for="SigningOrderMode"
-                                  class="text-danger"></span>
-
-                        </div>
-
-                    </div>
-
-                    <div id="signersContainer">
-
-                        @for (var i = 0; i < initialSignerCount; i++)
-                        {
-                            var signer = Model.Signers != null &&
-                                         Model.Signers.Count > i
-                                ? Model.Signers[i]
-                                : new DocuWareAdobeSignIntegration.Pages.Signing.SignerFormInput();
-
-                            <div class="signer-card" data-signer-index="@i">
-
-                                <div class="signer-card-header">
-
-                                    <h6>
-                                        <span class="signer-number">@(i + 1)</span>
-                                        Signer @(i + 1)
-                                    </h6>
-
-                                    <button type="button"
-                                            class="signer-remove"
-                                            data-remove-signer
-                                        @(initialSignerCount == 1 ? "disabled" : null)>
-
-                                        <i class="bi bi-trash me-1"></i>
-                                        Remove
-
-                                    </button>
-
-                                </div>
-
-                                <div class="row g-3">
-
-                                    <div class="col-md-6">
-
-                                        <label class="form-label"
-                                               for="Signers_@(i)__Name">
-
-                                            Full Name <span class="text-danger">*</span>
-
-                                        </label>
-
-                                        <input name="Signers[@i].Name"
-                                               id="Signers_@(i)__Name"
-                                               value="@signer.Name"
-                                               class="form-control signer-name"
-                                               type="text"
-                                               maxlength="200"
-                                               placeholder="Enter signer's full name"
-                                               required />
-
-                                        <span class="text-danger"
-                                              data-valmsg-for="Signers[@i].Name"
-                                              data-valmsg-replace="true"></span>
-
-                                    </div>
-
-                                    <div class="col-md-6">
-
-                                        <label class="form-label"
-                                               for="Signers_@(i)__Email">
-
-                                            Email Address <span class="text-danger">*</span>
-
-                                        </label>
-
-                                        <input name="Signers[@i].Email"
-                                               id="Signers_@(i)__Email"
-                                               value="@signer.Email"
-                                               class="form-control signer-email"
-                                               type="email"
-                                               maxlength="320"
-                                               placeholder="name@example.com"
-                                               required />
-
-                                        <span class="text-danger"
-                                              data-valmsg-for="Signers[@i].Email"
-                                              data-valmsg-replace="true"></span>
-
-                                    </div>
-
-                                </div>
-
-                                <hr class="sp-divider" />
-
-                                <h6 class="mb-3" style="color:#c9b8ff;">
-                                    <i class="bi bi-crosshair me-2"></i>
-                                    Automatic Field Placement
-                                </h6>
-
-                                <p class="anchor-help mb-3">
-                                    Enter the exact text printed in the PDF beside
-                                    each field. These anchors must exist in the
-                                    uploaded document.
-                                </p>
-
-                                <div class="row g-3">
-
-                                    <div class="col-md-12">
-
-                                        <label class="form-label"
-                                               for="Signers_@(i)__SignatureAnchorText">
-
-                                            Signature Anchor Text
-                                            <span class="text-danger">*</span>
-
-                                        </label>
-
-                                        <input name="Signers[@i].SignatureAnchorText"
-                                               id="Signers_@(i)__SignatureAnchorText"
-                                               value="@signer.SignatureAnchorText"
-                                               class="form-control signer-signature-anchor"
-                                               type="text"
-                                               maxlength="150"
-                                               placeholder="Example: SIGNER 1 SIGNATURE"
-                                               required />
-
-                                        <small class="anchor-help">
-                                            Exact wording printed beside this
-                                            signer's signature location.
-                                        </small>
-
-                                    </div>
-
-                                    <div class="col-md-6">
-
-                                        <label class="form-label"
-                                               for="Signers_@(i)__NameAnchorText">
-
-                                            Name Anchor Text
-                                            <span class="text-danger">*</span>
-
-                                        </label>
-
-                                        <input name="Signers[@i].NameAnchorText"
-                                               id="Signers_@(i)__NameAnchorText"
-                                               value="@signer.NameAnchorText"
-                                               class="form-control signer-name-anchor"
-                                               type="text"
-                                               maxlength="150"
-                                               placeholder="Example: SIGNER 1 NAME:"
-                                               required />
-
-                                        <small class="anchor-help">
-                                            Exact wording printed beside the
-                                            full-name field.
-                                        </small>
-
-                                    </div>
-
-                                    <!-- DATE ANCHOR TEXT -->
-
-                                    <div class="col-md-6">
-
-                                        <label class="form-label"
-                                               for="Signers_@(i)__DateAnchorText">
-
-                                            <i class="bi bi-crosshair me-1"></i>
-                                            Date Field Anchor Text
-                                            <span class="text-danger">*</span>
-
-                                        </label>
-
-                                        <input name="Signers[@i].DateAnchorText"
-                                               id="Signers_@(i)__DateAnchorText"
-                                               value="@signer.DateAnchorText"
-                                               class="form-control signer-date-anchor"
-                                               type="text"
-                                               maxlength="150"
-                                               placeholder="Example: SIGNER 1 DATE:"
-                                               required />
-
-                                        <small class="anchor-help">
-                                            Enter the exact date label printed in
-                                            your PDF. Adobe uses this text to
-                                            locate the date field.
-                                        </small>
-
-                                    </div>
-
-                                    <!-- NEW DATE PICKER -->
-
-                                    <div class="col-md-6">
-
-                                        <div class="date-value-panel">
-
-                                            <label class="form-label"
-                                                   for="Signers_@(i)__DateFieldValue">
-
-                                                <i class="bi bi-calendar-event me-1"></i>
-                                                Date to Prefill
-                                                <span class="text-muted">(Optional)</span>
-
-                                            </label>
-
-                                            <input name="Signers[@i].DateFieldValue"
-                                                   id="Signers_@(i)__DateFieldValue"
-                                                   value="@signer.DateFieldValue"
-                                                   class="form-control signer-date-value"
-                                                   type="date"
-                                                   aria-label="Select a date to prefill for signer @(i + 1)" />
-
-                                            <small class="anchor-help">
-                                                Select a date to prefill in this
-                                                signer's Adobe date field. Leave
-                                                blank when the signer should enter
-                                                the date themselves.
-                                            </small>
-
-                                        </div>
-
-                                    </div>
-
-                                </div>
-
-                            </div>
-                        }
-
-                    </div>
-
-                    <div class="sender-note">
-                        <i class="bi bi-info-circle me-1"></i>
-
-                        The sender will be redirected to Adobe Acrobat Sign to
-                        review the prepared agreement. Signing invitations are
-                        sent to the configured signers when the sender clicks
-                        <strong>Send</strong> in Adobe.
-                    </div>
-
-                </div>
-
-            </section>
-
-            <hr class="sp-divider" />
-
-            <!-- STEP 5: REVIEW AND SEND -->
+            <!-- STEP 4: REVIEW AND SEND -->
 
             <section id="reviewSection">
 
@@ -1236,10 +1253,10 @@
                     </div>
 
                     <div>
-                        <h4>5. Review and Send</h4>
+                        <h4>4. Review and Send</h4>
                         <p>
-                            Check your document, invitation details, signers
-                            and field placement before continuing to Adobe Sign.
+                            Check your document, configured fields, signers
+                            and invitation details before submitting.
                         </p>
                     </div>
 
@@ -1254,44 +1271,13 @@
 
                     <div class="review-row">
                         <span>PDF document</span>
-                        <span id="reviewFile">
-                            @(hasPendingUpload
-                                ? Model.PendingUploadFileName
-                                : "No document selected")
-                        </span>
+                        <span id="reviewFile">@displayFileName</span>
                     </div>
 
                     <div class="review-row">
-                        <span>Request date</span>
-                        <span id="reviewDate">
-                            @(Model.RequestDate?.ToString("yyyy-MM-dd") ?? "Not entered")
-                        </span>
-                    </div>
-
-                    <div class="review-row">
-                        <span>Document type</span>
-                        <span id="reviewType">
-                            @(string.IsNullOrWhiteSpace(Model.DocumentType)
-                                ? "Not entered"
-                                : Model.DocumentType)
-                        </span>
-                    </div>
-
-                    <div class="review-row">
-                        <span>Recipient company</span>
-                        <span id="reviewCompany">
-                            @(string.IsNullOrWhiteSpace(Model.RecipientCompany)
-                                ? "Not entered"
-                                : Model.RecipientCompany)
-                        </span>
-                    </div>
-
-                    <div class="review-row">
-                        <span>Recipient email</span>
-                        <span id="reviewRecipientEmail">
-                            @(string.IsNullOrWhiteSpace(Model.RecipientEmail)
-                                ? "Not entered"
-                                : Model.RecipientEmail)
+                        <span>Document fields</span>
+                        <span id="reviewLayout">
+                            @(hasConfiguredLayout ? "Configured" : "Not configured")
                         </span>
                     </div>
 
@@ -1302,9 +1288,7 @@
 
                     <div class="review-row">
                         <span>Signing order</span>
-                        <span id="reviewSigningOrder">
-                            @Model.SigningOrderMode
-                        </span>
+                        <span id="reviewSigningOrder">@Model.SigningOrderMode</span>
                     </div>
 
                     <div id="reviewSigners">
@@ -1316,7 +1300,7 @@
                                 ? Model.Signers[i]
                                 : new DocuWareAdobeSignIntegration.Pages.Signing.SignerFormInput();
 
-                            <div class="review-signer" data-review-signer="@i">
+                            <div class="review-signer">
 
                                 <h6>Signer @(i + 1)</h6>
 
@@ -1335,33 +1319,6 @@
                                         @(string.IsNullOrWhiteSpace(signer.Email)
                                             ? "Not entered"
                                             : signer.Email)
-                                    </span>
-                                </p>
-
-                                <p>
-                                    <strong>Signature anchor:</strong>
-                                    <span class="review-signer-signature">
-                                        @(string.IsNullOrWhiteSpace(signer.SignatureAnchorText)
-                                            ? "Not entered"
-                                            : signer.SignatureAnchorText)
-                                    </span>
-                                </p>
-
-                                <p>
-                                    <strong>Name anchor:</strong>
-                                    <span class="review-signer-name-anchor">
-                                        @(string.IsNullOrWhiteSpace(signer.NameAnchorText)
-                                            ? "Not entered"
-                                            : signer.NameAnchorText)
-                                    </span>
-                                </p>
-
-                                <p>
-                                    <strong>Date anchor:</strong>
-                                    <span class="review-signer-date-anchor">
-                                        @(string.IsNullOrWhiteSpace(signer.DateAnchorText)
-                                            ? "Not entered"
-                                            : signer.DateAnchorText)
                                     </span>
                                 </p>
 
@@ -1417,7 +1374,8 @@
 
                 <button type="submit"
                         class="btn btn-primary"
-                        id="submitSigningButton">
+                        id="submitSigningButton"
+                        data-action="send">
 
                     <i class="bi bi-send me-1"></i>
                     Continue to Adobe Sign
@@ -1432,7 +1390,7 @@
 
 </div>
 
-<!-- TEMPLATE USED WHEN THE USER ADDS ANOTHER SIGNER -->
+<!-- SIGNER TEMPLATE -->
 
 <template id="signerTemplate">
 
@@ -1462,9 +1420,8 @@
 
                 <label class="form-label"
                        for="Signers___INDEX___Name">
-
-                    Full Name <span class="text-danger">*</span>
-
+                    Full Name
+                    <span class="text-danger">*</span>
                 </label>
 
                 <input name="Signers[__INDEX__].Name"
@@ -1481,9 +1438,8 @@
 
                 <label class="form-label"
                        for="Signers___INDEX___Email">
-
-                    Email Address <span class="text-danger">*</span>
-
+                    Email Address
+                    <span class="text-danger">*</span>
                 </label>
 
                 <input name="Signers[__INDEX__].Email"
@@ -1495,93 +1451,6 @@
                        required />
 
             </div>
-
-        </div>
-
-        <hr class="sp-divider" />
-
-        <h6 class="mb-3" style="color:#c9b8ff;">
-            <i class="bi bi-crosshair me-2"></i>
-            Automatic Field Placement
-        </h6>
-
-        <p class="anchor-help mb-3">
-            Enter the exact text printed in the PDF beside each field.
-        </p>
-
-        <div class="row g-3">
-
-            <div class="col-md-12">
-
-                <label class="form-label"
-                       for="Signers___INDEX___SignatureAnchorText">
-
-                    Signature Anchor Text
-                    <span class="text-danger">*</span>
-
-                </label>
-
-                <input name="Signers[__INDEX__].SignatureAnchorText"
-                       id="Signers___INDEX___SignatureAnchorText"
-                       class="form-control signer-signature-anchor"
-                       type="text"
-                       maxlength="150"
-                       placeholder="Example: SIGNER __NUMBER__ SIGNATURE"
-                       required />
-
-            </div>
-
-            <div class="col-md-6">
-
-                <label class="form-label"
-                       for="Signers___INDEX___NameAnchorText">
-
-                    Name Anchor Text
-                    <span class="text-danger">*</span>
-
-                </label>
-
-                <input name="Signers[__INDEX__].NameAnchorText"
-                       id="Signers___INDEX___NameAnchorText"
-                       class="form-control signer-name-anchor"
-                       type="text"
-                       maxlength="150"
-                       placeholder="Example: SIGNER __NUMBER__ NAME:"
-                       required />
-
-                <small class="anchor-help">
-                    Exact wording printed beside the full-name field.
-                </small>
-
-            </div>
-
-            <div class="col-md-6">
-
-                <label class="form-label"
-                       for="Signers___INDEX___DateAnchorText">
-
-                    <i class="bi bi-crosshair me-1"></i>
-                    Date Field Anchor Text
-                    <span class="text-danger">*</span>
-
-                </label>
-
-                <input name="Signers[__INDEX__].DateAnchorText"
-                       id="Signers___INDEX___DateAnchorText"
-                       class="form-control signer-date-anchor"
-                       type="text"
-                       maxlength="150"
-                       placeholder="Example: SIGNER __NUMBER__ DATE:"
-                       required />
-
-                <small class="anchor-help">
-                    Exact date label printed in the PDF. Adobe uses this
-                    text to locate the date field.
-                </small>
-
-            </div>
-
-            <!-- NEW DATE PICKER FOR DYNAMIC SIGNERS -->
 
             <div class="col-md-6">
 
@@ -1600,12 +1469,10 @@
                            id="Signers___INDEX___DateFieldValue"
                            class="form-control signer-date-value"
                            type="date"
-                           aria-label="Select date to prefill for signer __NUMBER__" />
+                           aria-label="Select a date to prefill for signer __NUMBER__" />
 
-                    <small class="anchor-help">
-                        Select a date to prefill in this signer's Adobe
-                        date field. Leave blank when the signer should
-                        enter the date themselves.
+                    <small class="field-help">
+                        Optional date to prefill for this signer.
                     </small>
 
                 </div>
@@ -1627,6 +1494,9 @@
 
             const MAX_SIZE = 10 * 1024 * 1024;
             const MAX_SIGNERS = 10;
+
+            const hasSelectedLayout =
+                                @(hasSelectedLayout ? "true" : "false");
 
             let fileValidationVersion = 0;
             let selectedFileIsValidPdf = false;
@@ -1657,6 +1527,21 @@
             const pendingUploadFileName =
                 document.getElementById("PendingUploadFileName");
 
+            const documentLayoutId =
+                document.getElementById("DocumentLayoutId");
+
+            const layoutStatus =
+                document.getElementById("layoutStatus");
+
+            const layoutFileName =
+                document.getElementById("layoutFileName");
+
+            const configureFieldsButton =
+                document.getElementById("configureFieldsButton");
+
+            const submitSigningButton =
+                document.getElementById("submitSigningButton");
+
             const signerCountSelect =
                 document.getElementById("signerCount");
 
@@ -1669,35 +1554,14 @@
             const signingOrder =
                 document.getElementById("SigningOrderMode");
 
-            const requestDate =
-                document.getElementById("RequestDate");
-
-            const documentType =
-                document.getElementById("DocumentType");
-
-            const recipientCompany =
-                document.getElementById("RecipientCompany");
-
-            const recipientEmail =
-                document.getElementById("RecipientEmail");
-
             const emailSubject =
                 document.getElementById("EmailSubject");
 
             const reviewFile =
                 document.getElementById("reviewFile");
 
-            const reviewDate =
-                document.getElementById("reviewDate");
-
-            const reviewType =
-                document.getElementById("reviewType");
-
-            const reviewCompany =
-                document.getElementById("reviewCompany");
-
-            const reviewRecipientEmail =
-                document.getElementById("reviewRecipientEmail");
+            const reviewLayout =
+                document.getElementById("reviewLayout");
 
             const reviewSignerCount =
                 document.getElementById("reviewSignerCount");
@@ -1715,13 +1579,15 @@
                 document.getElementById("progressStep1"),
                 document.getElementById("progressStep2"),
                 document.getElementById("progressStep3"),
-                document.getElementById("progressStep4"),
-                document.getElementById("progressStep5")
+                document.getElementById("progressStep4")
             ];
 
-            // ==================================================
+            let layoutConfigured =
+                layoutStatus?.dataset.configured === "true";
+
+            // ================================================
             // GENERAL HELPERS
-            // ==================================================
+            // ================================================
 
             function valueOf(element) {
                 return element ? element.value.trim() : "";
@@ -1732,7 +1598,6 @@
             }
 
             function hasPendingUpload() {
-
                 return !!(
                     pendingUploadToken &&
                     pendingUploadFileName &&
@@ -1742,12 +1607,14 @@
             }
 
             function validPdfSelected() {
-                return selectedFileIsValidPdf || hasPendingUpload();
+                return selectedFileIsValidPdf ||
+                    hasPendingUpload() ||
+                    hasSelectedLayout;
             }
 
-            // ==================================================
-            // PDF CONTENT VALIDATION
-            // ==================================================
+            // ================================================
+            // PDF VALIDATION
+            // ================================================
 
             async function getPdfValidationError(file) {
 
@@ -1765,21 +1632,16 @@
 
                 try {
 
-                    const sampleBuffer =
+                    const buffer =
                         await file.slice(0, 1028).arrayBuffer();
 
-                    const sample =
-                        new Uint8Array(sampleBuffer);
+                    const sample = new Uint8Array(buffer);
 
                     const signature = [
-                        0x25,
-                        0x50,
-                        0x44,
-                        0x46,
-                        0x2D
+                        0x25, 0x50, 0x44, 0x46, 0x2D
                     ];
 
-                    let signatureFound = false;
+                    let found = false;
 
                     for (
                         let i = 0;
@@ -1802,26 +1664,66 @@
                         }
 
                         if (matches) {
-                            signatureFound = true;
+                            found = true;
                             break;
                         }
                     }
 
-                    if (!signatureFound) {
-                        return "The selected file is not recognised as a PDF. Please choose a genuine PDF document.";
+                    if (!found) {
+                        return "The selected file is not recognised as a genuine PDF.";
                     }
 
-                } catch (error) {
+                } catch {
 
-                    return "The browser could not read the selected document. Please try selecting it again.";
+                    return "The browser could not read the selected document.";
                 }
 
                 return "";
             }
 
-            // ==================================================
+            // ================================================
+            // LAYOUT STATUS
+            // ================================================
+
+            function updateLayoutStatus(configured) {
+
+                layoutConfigured = configured;
+
+                layoutStatus.classList.remove("ready", "pending");
+
+                if (configured) {
+
+                    layoutStatus.classList.add("ready");
+
+                    layoutStatus.innerHTML =
+                        '<i class="bi bi-check-circle-fill"></i>' +
+                        '<span>Document fields configured successfully</span>';
+
+                    configureFieldsButton.innerHTML =
+                        '<i class="bi bi-pencil-square"></i>' +
+                        ' Edit Fields on PDF';
+
+                    reviewLayout.textContent = "Configured";
+
+                } else {
+
+                    layoutStatus.classList.add("pending");
+
+                    layoutStatus.innerHTML =
+                        '<i class="bi bi-exclamation-circle"></i>' +
+                        '<span>Document fields need to be configured</span>';
+
+                    configureFieldsButton.innerHTML =
+                        '<i class="bi bi-arrows-move"></i>' +
+                        ' Configure Fields on PDF';
+
+                    reviewLayout.textContent = "Not configured";
+                }
+            }
+
+            // ================================================
             // SIGNER HELPERS
-            // ==================================================
+            // ================================================
 
             function getSignerCards() {
 
@@ -1838,24 +1740,9 @@
                 const email =
                     card.querySelector(".signer-email");
 
-                const signature =
-                    card.querySelector(".signer-signature-anchor");
-
-                const nameAnchor =
-                    card.querySelector(".signer-name-anchor");
-
-                const dateAnchor =
-                    card.querySelector(".signer-date-anchor");
-
-                // Date to Prefill is optional.
-                // Date Field Anchor Text remains mandatory.
-
                 return hasValue(name) &&
                     hasValue(email) &&
-                    email.validity.valid &&
-                    hasValue(signature) &&
-                    hasValue(nameAnchor) &&
-                    hasValue(dateAnchor);
+                    email.validity.valid;
             }
 
             function allSignersComplete() {
@@ -1867,70 +1754,45 @@
                 }
 
                 const emails = cards.map(function (card) {
-
                     return valueOf(
                         card.querySelector(".signer-email")
                     ).toLowerCase();
-
                 });
 
                 const uniqueEmails = new Set(emails);
 
-                if (uniqueEmails.size !== emails.length) {
-                    return false;
-                }
-
-                return cards.every(signerIsComplete);
+                return uniqueEmails.size === emails.length &&
+                    cards.every(signerIsComplete);
             }
 
-            // ==================================================
-            // FORM COMPLETION HELPERS
-            // ==================================================
-
-            function documentDetailsComplete() {
-
-                return hasValue(requestDate) &&
-                    hasValue(documentType) &&
-                    hasValue(recipientCompany) &&
-                    hasValue(recipientEmail) &&
-                    recipientEmail.validity.valid;
+            function validSigningOrder() {
+                return signingOrder &&
+                    (
+                        signingOrder.value === "Sequential" ||
+                        signingOrder.value === "Parallel"
+                    );
             }
 
             function invitationDetailsComplete() {
                 return hasValue(emailSubject);
             }
 
-            function adobeSignDetailsComplete() {
-
-                const validSigningOrder =
-                    signingOrder &&
-                    (
-                        signingOrder.value === "Sequential" ||
-                        signingOrder.value === "Parallel"
-                    );
-
-                return validSigningOrder && allSignersComplete();
-            }
-
-            // ==================================================
-            // PROGRESS INDICATOR
-            // ==================================================
+            // ================================================
+            // PROGRESS
+            // ================================================
 
             function updateProgress() {
 
                 const completed = [
                     validPdfSelected(),
-                    documentDetailsComplete(),
-                    invitationDetailsComplete(),
-                    adobeSignDetailsComplete()
+                    layoutConfigured && allSignersComplete(),
+                    invitationDetailsComplete()
                 ];
 
-                let activeStep = completed.findIndex(function (done) {
-                    return !done;
-                });
+                let activeStep = completed.findIndex(done => !done);
 
                 if (activeStep === -1) {
-                    activeStep = 4;
+                    activeStep = 3;
                 }
 
                 steps.forEach(function (step, index) {
@@ -1940,7 +1802,6 @@
                     }
 
                     step.classList.remove("active", "completed");
-
                     step.removeAttribute("aria-current");
 
                     const number =
@@ -1957,23 +1818,20 @@
                     } else if (index === activeStep) {
 
                         step.classList.add("active");
-
                         step.setAttribute("aria-current", "step");
 
                         if (number) {
                             number.textContent = String(index + 1);
                         }
 
-                    } else {
+                    } else if (number) {
 
-                        if (number) {
-                            number.textContent = String(index + 1);
-                        }
+                        number.textContent = String(index + 1);
                     }
                 });
             }
 
-            function showReviewAndSendProgress() {
+            function showReviewProgress() {
 
                 steps.forEach(function (step, index) {
 
@@ -1983,12 +1841,10 @@
 
                     step.classList.remove("active", "completed");
 
-                    step.removeAttribute("aria-current");
-
                     const number =
                         step.querySelector(".sp-step-number");
 
-                    if (index < 4) {
+                    if (index < 3) {
 
                         step.classList.add("completed");
 
@@ -1996,34 +1852,28 @@
                             number.textContent = "✓";
                         }
 
-                    } else if (index === 4) {
+                    } else {
 
                         step.classList.add("active");
 
-                        step.setAttribute("aria-current", "step");
-
                         if (number) {
-                            number.textContent = "5";
+                            number.textContent = "4";
                         }
                     }
                 });
             }
 
-            // ==================================================
-            // UPLOAD DISPLAY HELPERS
-            // ==================================================
+            // ================================================
+            // FILE DISPLAY
+            // ================================================
 
             function showFileError(message) {
-
                 fileError.textContent = message;
-
                 uploadZone.classList.add("upload-invalid");
             }
 
             function clearFileError() {
-
                 fileError.textContent = "";
-
                 uploadZone.classList.remove("upload-invalid");
             }
 
@@ -2033,80 +1883,73 @@
                     return false;
                 }
 
-                const fileName =
+                const name =
                     pendingUploadFileName.value.trim();
 
                 selectedFileIsValidPdf = true;
 
-                selectedFileName.textContent = fileName;
-
-                reviewFile.textContent = fileName;
+                selectedFileName.textContent = name;
+                reviewFile.textContent = name;
+                layoutFileName.textContent = name;
 
                 selectedFile.style.display = "flex";
 
                 return true;
             }
 
-            function clearFileDisplay() {
-
-                if (restorePendingUploadDisplay()) {
-                    updateProgress();
-                    return;
-                }
-
-                selectedFileIsValidPdf = false;
-
-                selectedFile.style.display = "none";
-
-                selectedFileName.textContent = "";
-
-                reviewFile.textContent = "No document selected";
-
-                updateProgress();
-            }
-
             function updateFileDisplay(file) {
-
-                if (!file) {
-                    return;
-                }
 
                 selectedFileIsValidPdf = true;
 
-                clearFileError();
-
                 selectedFileName.textContent = file.name;
-
                 reviewFile.textContent = file.name;
+                layoutFileName.textContent = file.name;
 
                 selectedFile.style.display = "flex";
+
+                clearFileError();
 
                 updateProgress();
             }
 
-            // ==================================================
-            // PROCESS SELECTED PDF
-            // ==================================================
+            // ================================================
+            // INVALIDATE OLD LAYOUT WHEN PDF CHANGES
+            // ================================================
+
+            function invalidateExistingLayout() {
+
+                if (documentLayoutId) {
+                    documentLayoutId.value = "";
+                }
+
+                updateLayoutStatus(false);
+
+                if (pendingUploadToken) {
+                    pendingUploadToken.value = "";
+                }
+
+                if (pendingUploadFileName) {
+                    pendingUploadFileName.value = "";
+                }
+            }
+
+            // ================================================
+            // PROCESS PDF
+            // ================================================
 
             async function processFile(file) {
 
-                const currentVersion = ++fileValidationVersion;
+                const version = ++fileValidationVersion;
 
                 if (!file) {
-
                     selectedFileIsValidPdf = false;
-
-                    clearFileDisplay();
-
                     return false;
                 }
-
-                clearFileError();
 
                 const validationError =
                     await getPdfValidationError(file);
 
-                if (currentVersion !== fileValidationVersion) {
+                if (version !== fileValidationVersion) {
                     return false;
                 }
 
@@ -2116,27 +1959,21 @@
 
                     showFileError(validationError);
 
-                    if (
-                        fileInput.files &&
-                        fileInput.files.length > 0 &&
-                        fileInput.files[0] === file
-                    ) {
-                        fileInput.value = "";
-                    }
-
-                    clearFileDisplay();
+                    fileInput.value = "";
 
                     return false;
                 }
+
+                invalidateExistingLayout();
 
                 updateFileDisplay(file);
 
                 return true;
             }
 
-            // ==================================================
-            // REINDEX SIGNER FIELDS
-            // ==================================================
+            // ================================================
+            // SIGNER REINDEXING
+            // ================================================
 
             function reindexSignerCards() {
 
@@ -2151,38 +1988,21 @@
 
                     if (heading) {
 
-                        heading.innerHTML =
-                            '<span class="signer-number">' +
-                            (index + 1) +
-                            '</span> Signer ' +
-                            (index + 1);
+                        const badge =
+                            heading.querySelector(".signer-number");
+
+                        if (badge) {
+                            badge.textContent = String(index + 1);
+                        }
+
+                        heading.lastChild.textContent =
+                            " Signer " + (index + 1);
                     }
 
                     const fields = [
-                        {
-                            selector: ".signer-name",
-                            suffix: "Name"
-                        },
-                        {
-                            selector: ".signer-email",
-                            suffix: "Email"
-                        },
-                        {
-                            selector: ".signer-signature-anchor",
-                            suffix: "SignatureAnchorText"
-                        },
-                        {
-                            selector: ".signer-name-anchor",
-                            suffix: "NameAnchorText"
-                        },
-                        {
-                            selector: ".signer-date-anchor",
-                            suffix: "DateAnchorText"
-                        },
-                        {
-                            selector: ".signer-date-value",
-                            suffix: "DateFieldValue"
-                        }
+                        { selector: ".signer-name", suffix: "Name" },
+                        { selector: ".signer-email", suffix: "Email" },
+                        { selector: ".signer-date-value", suffix: "DateFieldValue" }
                     ];
 
                     fields.forEach(function (field) {
@@ -2201,9 +2021,7 @@
                             "Signers_" + index + "__" + field.suffix;
 
                         const label = card.querySelector(
-                            'label[for^="Signers_"][for$="__' +
-                            field.suffix +
-                            '"]'
+                            'label[for$="__' + field.suffix + '"]'
                         );
 
                         if (label) {
@@ -2222,9 +2040,9 @@
                 signerCountSelect.value = String(cards.length);
             }
 
-            // ==================================================
-            // CREATE NEW SIGNER CARD
-            // ==================================================
+            // ================================================
+            // CREATE SIGNER
+            // ================================================
 
             function createSignerCard(index) {
 
@@ -2240,55 +2058,32 @@
                 return temporary.firstElementChild;
             }
 
-            // ==================================================
+            // ================================================
             // REVIEW SUMMARY
-            // ==================================================
+            // ================================================
 
             function updateReview() {
-
-                reviewDate.textContent =
-                    valueOf(requestDate) || "Not entered";
-
-                reviewType.textContent =
-                    valueOf(documentType) || "Not entered";
-
-                reviewCompany.textContent =
-                    valueOf(recipientCompany) || "Not entered";
-
-                reviewRecipientEmail.textContent =
-                    valueOf(recipientEmail) || "Not entered";
 
                 reviewSubject.textContent =
                     valueOf(emailSubject) || "Not entered";
 
-                const cards = getSignerCards();
-
                 reviewSignerCount.textContent =
-                    String(cards.length);
+                    String(getSignerCards().length);
 
                 reviewSigningOrder.textContent =
                     signingOrder.value === "Parallel"
                         ? "Parallel"
                         : "Sequential";
 
-                reviewSigners.innerHTML = "";
+                reviewSigners.replaceChildren();
 
-                cards.forEach(function (card, index) {
+                getSignerCards().forEach(function (card, index) {
 
                     const name =
                         valueOf(card.querySelector(".signer-name"));
 
                     const email =
                         valueOf(card.querySelector(".signer-email"));
-
-                    const signature =
-                        valueOf(card.querySelector(".signer-signature-anchor"));
-
-                    const nameAnchor =
-                        valueOf(card.querySelector(".signer-name-anchor"));
-
-                    const dateAnchor =
-                        valueOf(card.querySelector(".signer-date-anchor"));
 
                     const dateValue =
                         valueOf(card.querySelector(".signer-date-value"));
@@ -2301,12 +2096,11 @@
                     const heading =
                         document.createElement("h6");
 
-                    heading.textContent =
-                        "Signer " + (index + 1);
+                    heading.textContent = "Signer " + (index + 1);
 
                     reviewCard.appendChild(heading);
 
-                    function addReviewLine(label, value) {
+                    function addLine(label, value, emptyText) {
 
                         const paragraph =
                             document.createElement("p");
@@ -2319,60 +2113,43 @@
 
                         strong.textContent = label + ": ";
 
-                        span.textContent = value || "Not entered";
+                        span.textContent =
+                            value || emptyText || "Not entered";
 
                         paragraph.appendChild(strong);
-
                         paragraph.appendChild(span);
 
                         reviewCard.appendChild(paragraph);
                     }
 
-                    addReviewLine("Name", name);
-
-                    addReviewLine("Email", email);
-
-                    addReviewLine("Signature anchor", signature);
-
-                    addReviewLine("Name anchor", nameAnchor);
-
-                    addReviewLine("Date anchor", dateAnchor);
-
-                    addReviewLine(
-                        "Date to prefill",
-                        dateValue || "Not selected"
-                    );
+                    addLine("Name", name);
+                    addLine("Email", email);
+                    addLine("Date to prefill", dateValue, "Not selected");
 
                     reviewSigners.appendChild(reviewCard);
                 });
             }
 
             function updateAll() {
-
                 updateReview();
-
                 updateProgress();
             }
 
-            // ==================================================
+            // ================================================
             // SIGNER COUNT
-            // ==================================================
+            // ================================================
 
             function setSignerCount(count) {
 
-                count = Math.max(
-                    1,
-                    Math.min(MAX_SIGNERS, count)
-                );
+                count = Math.max(1, Math.min(MAX_SIGNERS, count));
 
                 let cards = getSignerCards();
 
                 while (cards.length < count) {
 
-                    const newCard =
-                        createSignerCard(cards.length);
-
-                    signersContainer.appendChild(newCard);
+                    signersContainer.appendChild(
+                        createSignerCard(cards.length)
+                    );
 
                     cards = getSignerCards();
                 }
@@ -2389,38 +2166,32 @@
                 updateAll();
             }
 
-            // ==================================================
-            // OPEN FILE PICKER
-            // ==================================================
+            // ================================================
+            // FILE PICKER
+            // ================================================
 
             browseButton.addEventListener("click", function () {
                 fileInput.click();
             });
 
-            // ==================================================
-            // FILE SELECTION
-            // ==================================================
-
             fileInput.addEventListener("change", async function () {
-
-                clearFileError();
 
                 const file =
                     this.files && this.files.length > 0
                         ? this.files[0]
                         : null;
 
-                await processFile(file);
+                if (file) {
+                    await processFile(file);
+                }
             });
 
-            // ==================================================
-            // DRAG AND DROP
-            // ==================================================
+            // ================================================
+            // DRAG AND DROP FILE UPLOAD
+            // ================================================
 
             uploadZone.addEventListener("dragover", function (event) {
-
                 event.preventDefault();
-
                 uploadZone.classList.add("drag-over");
             });
 
@@ -2449,46 +2220,39 @@
                     await getPdfValidationError(file);
 
                 if (validationError) {
-
                     showFileError(validationError);
-
                     return;
                 }
 
                 try {
 
-                    const dataTransfer = new DataTransfer();
+                    const transfer = new DataTransfer();
 
-                    dataTransfer.items.add(file);
+                    transfer.items.add(file);
 
-                    fileInput.files = dataTransfer.files;
+                    fileInput.files = transfer.files;
 
                     await processFile(file);
 
-                } catch (error) {
-
-                    selectedFileIsValidPdf = false;
+                } catch {
 
                     showFileError(
-                        "Your browser could not attach the dropped file. Please use Browse for Documents."
+                        "Could not attach the dropped file. Use Browse for Documents."
                     );
                 }
             });
 
-            // ==================================================
-            // CHANGE SIGNER COUNT
-            // ==================================================
+            // ================================================
+            // SIGNER COUNT CHANGE
+            // ================================================
 
             signerCountSelect.addEventListener("change", function () {
-
-                setSignerCount(
-                    parseInt(this.value, 10)
-                );
+                setSignerCount(parseInt(this.value, 10));
             });
 
-            // ==================================================
+            // ================================================
             // REMOVE SIGNER
-            // ==================================================
+            // ================================================
 
             signersContainer.addEventListener("click", function (event) {
 
@@ -2498,29 +2262,26 @@
                     return;
                 }
 
-                const removeButton =
+                const button =
                     target.closest("[data-remove-signer]");
 
-                if (!removeButton || removeButton.disabled) {
+                if (!button || button.disabled) {
                     return;
                 }
 
                 const card =
-                    removeButton.closest(".signer-card");
+                    button.closest(".signer-card");
 
                 if (card) {
-
                     card.remove();
-
                     reindexSignerCards();
-
                     updateAll();
                 }
             });
 
-            // ==================================================
-            // LIVE REVIEW AND PROGRESS UPDATES
-            // ==================================================
+            // ================================================
+            // LIVE REVIEW
+            // ================================================
 
             form.addEventListener("input", function (event) {
 
@@ -2529,17 +2290,23 @@
                 }
             });
 
-            form.addEventListener("change", function () {
-                updateAll();
-            });
+            form.addEventListener("change", updateAll);
 
-            // ==================================================
-            // FORM SUBMISSION VALIDATION
-            // ==================================================
+            // ================================================
+            // FORM VALIDATION
+            // ================================================
 
             form.addEventListener("submit", function (event) {
 
+                const submitter = event.submitter;
+
+                const action = submitter?.dataset.action || "send";
+
                 clearFileError();
+
+                // --------------------------------------------
+                // PDF VALIDATION
+                // --------------------------------------------
 
                 if (!validPdfSelected()) {
 
@@ -2559,9 +2326,16 @@
                     return;
                 }
 
+                // --------------------------------------------
+                // SIGNER COUNT VALIDATION
+                // --------------------------------------------
+
                 const cards = getSignerCards();
 
-                if (cards.length < 1 || cards.length > MAX_SIGNERS) {
+                if (
+                    cards.length < 1 ||
+                    cards.length > MAX_SIGNERS
+                ) {
 
                     event.preventDefault();
 
@@ -2572,24 +2346,9 @@
                     return;
                 }
 
-                if (
-                    !hasValue(recipientEmail) ||
-                    !recipientEmail.validity.valid
-                ) {
-
-                    event.preventDefault();
-
-                    alert("Please enter a valid recipient email address.");
-
-                    recipientEmail.focus();
-
-                    recipientEmail.scrollIntoView({
-                        behavior: "smooth",
-                        block: "center"
-                    });
-
-                    return;
-                }
+                // --------------------------------------------
+                // SIGNER DETAILS VALIDATION
+                // --------------------------------------------
 
                 const seenEmails = new Set();
 
@@ -2597,115 +2356,87 @@
 
                     const card = cards[index];
 
-                    const requiredFields = [
-                        {
-                            selector: ".signer-name",
-                            label: "full name"
-                        },
-                        {
-                            selector: ".signer-email",
-                            label: "email address"
-                        },
-                        {
-                            selector: ".signer-signature-anchor",
-                            label: "signature anchor text"
-                        },
-                        {
-                            selector: ".signer-name-anchor",
-                            label: "name anchor text"
-                        },
-                        {
-                            selector: ".signer-date-anchor",
-                            label: "date anchor text"
-                        }
-                    ];
+                    const name =
+                        card.querySelector(".signer-name");
 
-                    for (const field of requiredFields) {
+                    const email =
+                        card.querySelector(".signer-email");
 
-                        const input =
-                            card.querySelector(field.selector);
+                    if (!hasValue(name)) {
 
-                        if (
-                            !hasValue(input) ||
-                            !input.validity.valid
-                        ) {
+                        event.preventDefault();
 
-                            event.preventDefault();
+                        alert(
+                            "Please enter the full name for signer " +
+                            (index + 1) + "."
+                        );
 
-                            alert(
-                                "Please enter a valid " +
-                                field.label +
-                                " for signer " +
-                                (index + 1) +
-                                "."
-                            );
+                        name.focus();
 
-                            input.focus();
-
-                            input.scrollIntoView({
-                                behavior: "smooth",
-                                block: "center"
-                            });
-
-                            return;
-                        }
+                        return;
                     }
 
-                    // DateFieldValue is optional.
-                    // If the user selects a date, it must be a valid date input.
+                    if (
+                        !hasValue(email) ||
+                        !email.validity.valid
+                    ) {
 
-                    const dateValueInput =
+                        event.preventDefault();
+
+                        alert(
+                            "Please enter a valid email address for signer " +
+                            (index + 1) + "."
+                        );
+
+                        email.focus();
+
+                        return;
+                    }
+
+                    const normalizedEmail =
+                        valueOf(email).toLowerCase();
+
+                    if (seenEmails.has(normalizedEmail)) {
+
+                        event.preventDefault();
+
+                        alert(
+                            "Each signer must have a unique email address."
+                        );
+
+                        email.focus();
+
+                        return;
+                    }
+
+                    seenEmails.add(normalizedEmail);
+
+                    const dateInput =
                         card.querySelector(".signer-date-value");
 
                     if (
-                        dateValueInput.value &&
-                        !dateValueInput.validity.valid
+                        dateInput.value &&
+                        !dateInput.validity.valid
                     ) {
 
                         event.preventDefault();
 
                         alert(
                             "Please select a valid prefill date for signer " +
-                            (index + 1) +
-                            "."
+                            (index + 1) + "."
                         );
 
-                        dateValueInput.focus();
+                        dateInput.focus();
 
                         return;
                     }
-
-                    const email =
-                        valueOf(
-                            card.querySelector(".signer-email")
-                        ).toLowerCase();
-
-                    if (seenEmails.has(email)) {
-
-                        event.preventDefault();
-
-                        alert(
-                            "Each signer must have a unique email address. " +
-                            "The email for signer " +
-                            (index + 1) +
-                            " is already being used."
-                        );
-
-                        card.querySelector(".signer-email").focus();
-
-                        return;
-                    }
-
-                    seenEmails.add(email);
                 }
 
-                if (
-                    !signingOrder ||
-                    (
-                        signingOrder.value !== "Sequential" &&
-                        signingOrder.value !== "Parallel"
-                    )
-                ) {
+                // --------------------------------------------
+                // SIGNING ORDER VALIDATION
+                // --------------------------------------------
+
+                if (!validSigningOrder()) {
 
                     event.preventDefault();
 
@@ -2716,7 +2447,67 @@
                     return;
                 }
 
-                if (!form.checkValidity()) {
+                // --------------------------------------------
+                // EMAIL SUBJECT VALIDATION
+                // --------------------------------------------
+
+                // The subject is mandatory only when sending
+                // the final Adobe Sign agreement.
+
+                if (action === "send" && !hasValue(emailSubject)) {
+
+                    event.preventDefault();
+
+                    alert("Please enter an email subject.");
+
+                    emailSubject.focus();
+
+                    return;
+                }
+
+                // --------------------------------------------
+                // DOCUMENT LAYOUT VALIDATION
+                // --------------------------------------------
+
+                // Final submission requires a configured layout.
+
+                if (action === "send" && !layoutConfigured) {
+
+                    event.preventDefault();
+
+                    alert(
+                        "Please configure and save the PDF fields before continuing to Adobe Sign."
+                    );
+
+                    configureFieldsButton.scrollIntoView({
+                        behavior: "smooth",
+                        block: "center"
+                    });
+
+                    configureFieldsButton.focus();
+
+                    return;
+                }
+
+                // --------------------------------------------
+                // NATIVE FORM VALIDATION
+                // --------------------------------------------
+
+                // The Configure Fields operation must not require
+                // an email subject. Other native validation rules
+                // remain in place.
+
+                const subjectWasRequired = emailSubject.required;
+
+                if (action === "configure") {
+                    emailSubject.required = false;
+                }
+
+                const formIsValid = form.checkValidity();
+
+                emailSubject.required = subjectWasRequired;
+
+                if (!formIsValid) {
 
                     event.preventDefault();
 
@@ -2725,26 +2516,59 @@
                     return;
                 }
 
-                showReviewAndSendProgress();
+                // --------------------------------------------
+                // CONFIGURE FIELDS SUBMISSION
+                // --------------------------------------------
 
-                const submitButton =
-                    document.getElementById("submitSigningButton");
+                if (action === "configure") {
 
-                submitButton.disabled = true;
+                    configureFieldsButton.disabled = true;
 
-                submitButton.innerHTML =
-                    '<span class="spinner-border spinner-border-sm me-2"></span>' +
-                    'Preparing Adobe Sign agreement...';
+                    configureFieldsButton.innerHTML =
+                        '<span class="spinner-border spinner-border-sm me-2"></span>' +
+                        'Opening PDF designer...';
+
+                    return;
+                }
+
+                // --------------------------------------------
+                // FINAL ADOBE SIGN SUBMISSION
+                // --------------------------------------------
+
+                if (action === "send") {
+
+                    showReviewProgress();
+
+                    submitSigningButton.disabled = true;
+
+                    submitSigningButton.innerHTML =
+                        '<span class="spinner-border spinner-border-sm me-2"></span>' +
+                        'Preparing Adobe Sign agreement...';
+                }
             });
 
-            // ==================================================
+            // ================================================
             // INITIAL PAGE SETUP
-            // ==================================================
+            // ================================================
 
             reindexSignerCards();
 
             if (hasPendingUpload()) {
+
                 restorePendingUploadDisplay();
+
+            } else if (hasSelectedLayout) {
+
+                selectedFileIsValidPdf = true;
+
+                selectedFileName.textContent =
+                    layoutFileName.textContent;
+
+                selectedFile.style.display = "flex";
+
+            } else {
+
+                selectedFile.style.display = "none";
             }
 
             updateAll();

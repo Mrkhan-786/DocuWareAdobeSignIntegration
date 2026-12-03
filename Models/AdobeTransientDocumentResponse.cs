@@ -1,10 +1,12 @@
-﻿using System.Text.Json.Serialization;
+﻿using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace DocuWareAdobeSignIntegration.Models;
 
 public class AdobeTransientDocumentResponse
 {
     [JsonPropertyName("transientDocumentId")]
-    public string TransientDocumentId { get; set; }
-        = string.Empty;
+    [Required]
+    [StringLength(256, MinimumLength = 1)]
+    public string TransientDocumentId { get; set; } = string.Empty;
 }

@@ -1,5 +1,4 @@
-﻿
-using System.Security.Cryptography;
+﻿using System.Security.Cryptography;
 using DocuWareAdobeSignIntegration.Data;
 using DocuWareAdobeSignIntegration.Models;
 using Microsoft.AspNetCore.DataProtection;
@@ -9,6 +8,16 @@ namespace DocuWareAdobeSignIntegration.Services;
 
 public sealed class AdobeTokenStore
 {
+    private const int MaxUserIdLength = 450;
+    private const int MaxTokenLength = 12_000;
+    private const int MaxApiAccessPointLength = 2_048;
+
+    // Prevent unreasonable or overflowing expiry values.
+    private const int MaxTokenLifetimeSeconds = 31_536_000;
+
+    private const string DataProtectionPurpose =
+        "DocuWareAdobeSignIntegration.AdobeTokens.v1";
+
     private readonly ApplicationDbContext _db;
     private readonly IDataProtector _protector;
     private readonly ILogger<AdobeTokenStore> _logger;
@@ -18,12 +27,15 @@ public sealed class AdobeTokenStore
         IDataProtectionProvider protectionProvider,
         ILogger<AdobeTokenStore> logger)
     {
-        _db = db;
-        _logger = logger;
+        _db = db ?? throw new ArgumentNullException(nameof(db));
 
-        // Separate encryption purpose from DocuWare tokens.
-        _protector = protectionProvider.CreateProtector(
-            "DocuWareAdobeSignIntegration.AdobeTokens.v1");
+        ArgumentNullException.ThrowIfNull(protectionProvider);
+
+        _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+
+        // Keep this purpose separate from DocuWare token protection.
+        // Do not change it without planning how existing tokens will be migrated.
+        _protector = protectionProvider.CreateProtector(DataProtectionPurpose);
     }
 
     // ======================================================
@@ -36,42 +48,52 @@ public sealed class AdobeTokenStore
         string apiAccessPoint,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(userId))
-        {
-            throw new ArgumentException(
-                "User ID is required.",
-                nameof(userId));
-        }
+        ValidateUserId(userId);
 
         ArgumentNullException.ThrowIfNull(token);
 
-        if (string.IsNullOrWhiteSpace(token.AccessToken))
-        {
-            throw new ArgumentException(
-                "Adobe access token is required.",
-                nameof(token));
-        }
+        ValidateTokenValue(token.AccessToken, nameof(token.AccessToken));
 
-        if (string.IsNullOrWhiteSpace(token.RefreshToken))
+        var normalizedApiAccessPoint =
+            NormalizeApiAccessPoint(apiAccessPoint);
+
+        if (token.ExpiresIn <= 0 ||
+            token.ExpiresIn > MaxTokenLifetimeSeconds)
         {
             throw new InvalidOperationException(
-                "Adobe Sign did not return a refresh token.");
+                "Adobe Sign returned an invalid token expiration value.");
         }
 
-        if (!Uri.TryCreate(
-                apiAccessPoint,
-                UriKind.Absolute,
-                out var apiUri)
-            || apiUri.Scheme != Uri.UriSchemeHttps)
-        {
-            throw new InvalidOperationException(
-                "Adobe API access point must be a valid HTTPS URL.");
-        }
+        var now = DateTime.UtcNow;
 
         var record = await _db.AdobeUserTokens
             .SingleOrDefaultAsync(
                 x => x.UserId == userId,
                 cancellationToken);
+
+        // Some refresh-token responses do not include a replacement
+        // refresh token. Preserve the previously encrypted value in that case.
+        string encryptedRefreshToken;
+
+        if (!string.IsNullOrWhiteSpace(token.RefreshToken))
+        {
+            ValidateTokenValue(
+                token.RefreshToken,
+                nameof(token.RefreshToken));
+
+            encryptedRefreshToken =
+                _protector.Protect(token.RefreshToken);
+        }
+        else if (record != null &&
+                 !string.IsNullOrWhiteSpace(record.EncryptedRefreshToken))
+        {
+            encryptedRefreshToken = record.EncryptedRefreshToken;
+        }
+        else
+        {
+            throw new InvalidOperationException(
+                "Adobe Sign did not provide a refresh token.");
+        }
 
         if (record == null)
         {
@@ -83,27 +105,32 @@ public sealed class AdobeTokenStore
             _db.AdobeUserTokens.Add(record);
         }
 
-        // Encrypt tokens before database storage.
-        record.EncryptedAccessToken =
-            _protector.Protect(token.AccessToken);
+        try
+        {
+            record.EncryptedAccessToken =
+                _protector.Protect(token.AccessToken);
 
-        record.EncryptedRefreshToken =
-            _protector.Protect(token.RefreshToken);
+            record.EncryptedRefreshToken =
+                encryptedRefreshToken;
 
-        record.ApiAccessPoint =
-            apiUri.ToString().TrimEnd('/');
+            record.ApiAccessPoint =
+                normalizedApiAccessPoint;
 
-        record.AccessTokenExpiresUtc =
-            DateTime.UtcNow.AddSeconds(
-                Math.Max(token.ExpiresIn, 60));
+            record.AccessTokenExpiresUtc =
+                now.AddSeconds(token.ExpiresIn);
 
-        record.UpdatedUtc = DateTime.UtcNow;
+            record.UpdatedUtc = now;
 
-        await _db.SaveChangesAsync(cancellationToken);
+            await _db.SaveChangesAsync(cancellationToken);
+        }
+        catch (CryptographicException)
+        {
+            _logger.LogError(
+                "Adobe Sign token protection failed.");
 
-        _logger.LogInformation(
-            "Adobe Sign tokens securely saved for employee {UserId}.",
-            userId);
+            throw new InvalidOperationException(
+                "Adobe Sign tokens could not be securely stored.");
+        }
     }
 
     // ======================================================
@@ -114,12 +141,7 @@ public sealed class AdobeTokenStore
         string userId,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(userId))
-        {
-            throw new ArgumentException(
-                "User ID is required.",
-                nameof(userId));
-        }
+        ValidateUserId(userId);
 
         var record = await _db.AdobeUserTokens
             .AsNoTracking()
@@ -132,53 +154,50 @@ public sealed class AdobeTokenStore
             return null;
         }
 
+        // Validate the stored endpoint before returning it to callers.
+        // Callers must never use a stored API URL without this validation.
+        var normalizedApiAccessPoint =
+            NormalizeApiAccessPoint(record.ApiAccessPoint);
+
+        if (string.IsNullOrWhiteSpace(record.EncryptedAccessToken) ||
+            string.IsNullOrWhiteSpace(record.EncryptedRefreshToken))
+        {
+            _logger.LogError(
+                "An Adobe Sign token record is incomplete.");
+
+            throw new InvalidOperationException(
+                "The stored Adobe Sign tokens are incomplete. Reconnect the Adobe Sign account.");
+        }
+
         try
         {
-            if (!Uri.TryCreate(
-                    record.ApiAccessPoint,
-                    UriKind.Absolute,
-                    out var apiUri)
-                || apiUri.Scheme != Uri.UriSchemeHttps)
-            {
-                throw new InvalidOperationException(
-                    "The stored Adobe API access point is invalid.");
-            }
-
             var accessToken =
-                _protector.Unprotect(
-                    record.EncryptedAccessToken);
+                _protector.Unprotect(record.EncryptedAccessToken);
 
             var refreshToken =
-                _protector.Unprotect(
-                    record.EncryptedRefreshToken);
+                _protector.Unprotect(record.EncryptedRefreshToken);
 
-            if (string.IsNullOrWhiteSpace(accessToken)
-                || string.IsNullOrWhiteSpace(refreshToken))
-            {
-                throw new InvalidOperationException(
-                    "The stored Adobe Sign token values are empty.");
-            }
+            ValidateTokenValue(accessToken, nameof(accessToken));
+            ValidateTokenValue(refreshToken, nameof(refreshToken));
 
             return new AdobeStoredToken(
                 record.UserId,
                 accessToken,
                 refreshToken,
-                apiUri.ToString().TrimEnd('/'),
+                normalizedApiAccessPoint,
                 DateTime.SpecifyKind(
                     record.AccessTokenExpiresUtc,
                     DateTimeKind.Utc));
         }
-        catch (CryptographicException ex)
+        catch (CryptographicException)
         {
             _logger.LogError(
-                ex,
-                "Unable to decrypt Adobe Sign tokens for employee {UserId}.",
-                userId);
+                "Adobe Sign tokens could not be decrypted. " +
+                "The Data Protection keys may have changed or the stored data may be corrupted.");
 
             throw new InvalidOperationException(
                 "The stored Adobe Sign tokens could not be decrypted. " +
-                "Check that the ASP.NET Core Data Protection keys have been preserved.",
-                ex);
+                "Check that the ASP.NET Core Data Protection keys have been preserved. Reconnect the Adobe Sign account.");
         }
     }
 
@@ -190,12 +209,7 @@ public sealed class AdobeTokenStore
         string userId,
         CancellationToken cancellationToken = default)
     {
-        if (string.IsNullOrWhiteSpace(userId))
-        {
-            throw new ArgumentException(
-                "User ID is required.",
-                nameof(userId));
-        }
+        ValidateUserId(userId);
 
         var record = await _db.AdobeUserTokens
             .SingleOrDefaultAsync(
@@ -212,8 +226,91 @@ public sealed class AdobeTokenStore
         await _db.SaveChangesAsync(cancellationToken);
 
         _logger.LogInformation(
-            "Adobe Sign tokens deleted for employee {UserId}.",
-            userId);
+            "Adobe Sign token record deleted.");
+    }
+
+    // ======================================================
+    // Validation
+    // ======================================================
+
+    private static void ValidateUserId(string userId)
+    {
+        if (string.IsNullOrWhiteSpace(userId) ||
+            userId.Length > MaxUserIdLength ||
+            userId.Any(char.IsControl))
+        {
+            throw new ArgumentException(
+                "A valid user ID is required.",
+                nameof(userId));
+        }
+    }
+
+    private static void ValidateTokenValue(
+        string? value,
+        string parameterName)
+    {
+        if (string.IsNullOrWhiteSpace(value) ||
+            value.Length > MaxTokenLength ||
+            value.Any(char.IsControl) ||
+            value.Any(char.IsWhiteSpace))
+        {
+            throw new ArgumentException(
+                "The supplied Adobe Sign token is invalid.",
+                parameterName);
+        }
+    }
+
+    private static string NormalizeApiAccessPoint(
+        string apiAccessPoint)
+    {
+        if (string.IsNullOrWhiteSpace(apiAccessPoint) ||
+            apiAccessPoint.Length > MaxApiAccessPointLength ||
+            !Uri.TryCreate(
+                apiAccessPoint.Trim(),
+                UriKind.Absolute,
+                out var uri))
+        {
+            throw new InvalidOperationException(
+                "The Adobe Sign API access point is invalid.");
+        }
+
+        if (!string.Equals(
+                uri.Scheme,
+                Uri.UriSchemeHttps,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            throw new InvalidOperationException(
+                "The Adobe Sign API access point must use HTTPS.");
+        }
+
+        if (!uri.IsDefaultPort ||
+            !string.IsNullOrEmpty(uri.UserInfo) ||
+            !string.IsNullOrEmpty(uri.Query) ||
+            !string.IsNullOrEmpty(uri.Fragment) ||
+            uri.AbsolutePath != "/")
+        {
+            throw new InvalidOperationException(
+                "The Adobe Sign API access point contains unsupported URL components.");
+        }
+
+        var host = uri.IdnHost.ToLowerInvariant();
+
+        var isApprovedAdobeHost =
+            host.StartsWith("api.", StringComparison.Ordinal) &&
+            (host.EndsWith(
+                 ".adobesign.com",
+                 StringComparison.Ordinal) ||
+             host.EndsWith(
+                 ".echosign.com",
+                 StringComparison.Ordinal));
+
+        if (!isApprovedAdobeHost)
+        {
+            throw new InvalidOperationException(
+                "The configured API access point is not an approved Adobe Sign host.");
+        }
+
+        return uri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
     }
 }
 

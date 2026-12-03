@@ -193,6 +193,79 @@ namespace DocuWareAdobeSignIntegration.Migrations
                     b.ToTable("AdobeUserTokens", (string)null);
                 });
 
+            modelBuilder.Entity("DocuWareAdobeSignIntegration.Models.AuditEvent", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ActorName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ActorUserId")
+                        .HasMaxLength(450)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AgreementId")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EventType")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("FileName")
+                        .HasMaxLength(255)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("NewStatus")
+                        .HasMaxLength(50)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("OccurredAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("OriginalDocumentId")
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PreviousStatus")
+                        .HasMaxLength(50)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SignerEmail")
+                        .HasMaxLength(320)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasMaxLength(50)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AgreementId");
+
+                    b.HasIndex("EventType");
+
+                    b.HasIndex("UserId", "OccurredAtUtc");
+
+                    b.ToTable("AuditEvents", (string)null);
+                });
+
             modelBuilder.Entity("DocuWareAdobeSignIntegration.Models.DashboardUserState", b =>
                 {
                     b.Property<string>("UserId")
@@ -230,6 +303,192 @@ namespace DocuWareAdobeSignIntegration.Migrations
                     b.HasKey("UserId");
 
                     b.ToTable("DocuWareUserTokens", (string)null);
+                });
+
+            modelBuilder.Entity("DocuWareAdobeSignIntegration.Models.DocumentLayout", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedByUserId")
+                        .IsRequired()
+                        .HasMaxLength(450)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsActive")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(true);
+
+                    b.Property<string>("TemplateKey")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("TemplateName")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Version")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(1);
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TemplateKey")
+                        .IsUnique();
+
+                    b.ToTable("DocumentLayouts", (string)null);
+                });
+
+            modelBuilder.Entity("DocuWareAdobeSignIntegration.Models.DocumentLayoutField", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<Guid>("DocumentLayoutId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("FieldName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("FieldType")
+                        .IsRequired()
+                        .HasMaxLength(30)
+                        .HasColumnType("TEXT");
+
+                    b.Property<double>("Height")
+                        .HasColumnType("REAL");
+
+                    b.Property<bool>("IsRequired")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(true);
+
+                    b.Property<int>("PageNumber")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("SignerNumber")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<double>("Width")
+                        .HasColumnType("REAL");
+
+                    b.Property<double>("X")
+                        .HasColumnType("REAL");
+
+                    b.Property<double>("Y")
+                        .HasColumnType("REAL");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DocumentLayoutId", "PageNumber");
+
+                    b.ToTable("DocumentLayoutFields", (string)null);
+                });
+
+            modelBuilder.Entity("DocuWareAdobeSignIntegration.Models.DocumentLayoutPage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("TEXT");
+
+                    b.Property<double>("CropBoxBottom")
+                        .HasColumnType("REAL");
+
+                    b.Property<double>("CropBoxLeft")
+                        .HasColumnType("REAL");
+
+                    b.Property<double>("CropBoxRight")
+                        .HasColumnType("REAL");
+
+                    b.Property<double>("CropBoxTop")
+                        .HasColumnType("REAL");
+
+                    b.Property<Guid>("DocumentLayoutId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("MeasurementUnit")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(30)
+                        .HasColumnType("TEXT")
+                        .HasDefaultValue("Points");
+
+                    b.Property<double>("MediaBoxBottom")
+                        .HasColumnType("REAL");
+
+                    b.Property<double>("MediaBoxLeft")
+                        .HasColumnType("REAL");
+
+                    b.Property<double>("MediaBoxRight")
+                        .HasColumnType("REAL");
+
+                    b.Property<double>("MediaBoxTop")
+                        .HasColumnType("REAL");
+
+                    b.Property<double>("PageHeight")
+                        .HasColumnType("REAL");
+
+                    b.Property<int>("PageNumber")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<double>("PageWidth")
+                        .HasColumnType("REAL");
+
+                    b.Property<int>("Rotation")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DocumentLayoutId", "PageNumber")
+                        .IsUnique();
+
+                    b.ToTable("DocumentLayoutPages", (string)null);
+                });
+
+            modelBuilder.Entity("DocuWareAdobeSignIntegration.Models.DocumentLayoutField", b =>
+                {
+                    b.HasOne("DocuWareAdobeSignIntegration.Models.DocumentLayout", "DocumentLayout")
+                        .WithMany("Fields")
+                        .HasForeignKey("DocumentLayoutId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("DocumentLayout");
+                });
+
+            modelBuilder.Entity("DocuWareAdobeSignIntegration.Models.DocumentLayoutPage", b =>
+                {
+                    b.HasOne("DocuWareAdobeSignIntegration.Models.DocumentLayout", "DocumentLayout")
+                        .WithMany("Pages")
+                        .HasForeignKey("DocumentLayoutId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("DocumentLayout");
+                });
+
+            modelBuilder.Entity("DocuWareAdobeSignIntegration.Models.DocumentLayout", b =>
+                {
+                    b.Navigation("Fields");
+
+                    b.Navigation("Pages");
                 });
 #pragma warning restore 612, 618
         }

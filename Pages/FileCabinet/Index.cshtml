@@ -1,5 +1,7 @@
 ﻿@page
 @model DocuWareAdobeSignIntegration.Pages.FileCabinet.IndexModel
+@using System
+@using System.Linq
 @using DocuWareAdobeSignIntegration.Helpers
 
 @{
@@ -12,507 +14,1206 @@
         "File cabinet");
 }
 
-<!-- PAGE HEADING -->
-
-<div class="section-heading">
-    <div>
-        <h2>File Cabinet</h2>
-        <p>
-            Your completed and signed documents, securely stored and ready
-            to download or save back to DocuWare.
-        </p>
-    </div>
-</div>
-
-<!-- NOTIFICATIONS -->
-@if (TempData["SuccessMessage"] != null)
-{
-    <div class="alert alert-success" role="alert">
-        <i class="bi bi-check-circle-fill me-2"></i>
-        @TempData["SuccessMessage"]
-    </div>
-}
-
-@if (TempData["ErrorMessage"] != null)
-{
-    <div class="alert alert-danger" role="alert">
-        <i class="bi bi-exclamation-triangle-fill me-2"></i>
-        @TempData["ErrorMessage"]
-    </div>
-}
-
-<!-- FILE CABINET STATISTICS -->
-
-<section class="stats-grid">
-
-    <article class="stat-card blue">
-        <div class="stat-icon">
-            <i class="bi bi-folder2-open"></i>
-        </div>
-        <div>
-            <span>Total signed documents</span>
-            <strong>@Model.TotalDocuments</strong>
-        </div>
-    </article>
-
-    <article class="stat-card green">
-        <div class="stat-icon">
-            <i class="bi bi-cloud-check"></i>
-        </div>
-        <div>
-            <span>Saved locally</span>
-            <strong>@Model.SavedDocuments</strong>
-        </div>
-    </article>
-
-    <article class="stat-card amber">
-        <div class="stat-icon">
-            <i class="bi bi-hourglass-split"></i>
-        </div>
-        <div>
-            <span>Awaiting DocuWare archive</span>
-            <strong>@Model.PendingArchiveDocuments</strong>
-        </div>
-    </article>
-
-    <article class="stat-card red">
-        <div class="stat-icon">
-            <i class="bi bi-exclamation-triangle"></i>
-        </div>
-        <div>
-            <span>DocuWare archive failures</span>
-            <strong>@Model.FailedArchiveDocuments</strong>
-        </div>
-    </article>
-
-</section>
-
-<!-- CATEGORY FOLDERS -->
-
-<partial name="_FolderCabinet" model="folderModel" />
-
-<!-- SIGNED DOCUMENTS -->
-
-<div class="section-heading mt-4">
-    <div>
-        <h2>Signed documents</h2>
-        <p>
-            Select a category folder above to filter your documents.
-        </p>
-    </div>
-
-    <a class="btn btn-outline-primary btn-sm"
-       asp-page="/FileCabinet/Index">
-
-        <i class="bi bi-arrow-clockwise me-1"></i>
-        Refresh
-
-    </a>
-</div>
-
-@if (Model.Documents.Any())
-{
-    <div class="docuware-card-grid">
-
-        @foreach (var (document, cardIndex) in Model.Documents
-            .Select((item, index) => (item, index)))
-        {
-            var category = DocumentCategorizer.Resolve(
-                null,
-                null,
-                document.FileName);
-
-            var status = document.Status ?? "Awaiting Signature";
-
-            var statusColor =
-                DocumentCategorizer.StatusColor(status);
-
-            var archiveFailed = string.Equals(
-                document.DocuWareArchiveStatus,
-                "Failed",
-                StringComparison.OrdinalIgnoreCase);
-
-            var isLocallySaved =
-                !string.IsNullOrWhiteSpace(document.SignedPdfPath);
-
-            var canArchive =
-                isLocallySaved &&
-                !document.IsArchived &&
-                !string.IsNullOrWhiteSpace(document.OriginalDocumentId) &&
-                !string.IsNullOrWhiteSpace(document.SectionId);
-
-            var localSaveFailed =
-                !string.IsNullOrWhiteSpace(document.FailureMessage);
-
-            <article class="docuware-card st-@statusColor"
-                     style="--i:@cardIndex"
-                     data-folder-item
-                     data-category="@category.Name"
-                     data-search="@($"{document.FileName} {document.OriginalDocumentId} {category.Name} {status} {document.DocuWareArchiveStatus}".ToLowerInvariant())">
-
-                <!-- CARD HEADER -->
-
-                <div class="docuware-card-header">
-
-                    <div class="docuware-file-icon">
-                        <i class="bi bi-file-earmark-pdf"></i>
-                    </div>
-
-                    <div class="docuware-file-info">
-
-                        <h3>@document.FileName</h3>
-
-                        <span>
-                            Agreement ID: @document.AgreementId
-                        </span>
-
-                        <span>
-                            DocuWare Document ID:
-                            @(string.IsNullOrWhiteSpace(document.OriginalDocumentId)
-                                ? "Not available"
-                                : document.OriginalDocumentId)
-                        </span>
-
-                        <div>
-                            <span class="document-category-badge category-@category.Css">
-                                @category.Name
-                            </span>
-                        </div>
-
-                        <span class="document-type-label">
-                            Signed PDF workflow
-                        </span>
-
-                    </div>
-
-                    <span class="document-status st-@statusColor">
-                        <i class="sdot"></i>
-                        @status
-                    </span>
-
-                </div>
-
-                <hr />
-
-                <!-- LOCAL STORAGE DETAILS -->
-
-                <div class="docuware-details">
-
-                    <div>
-                        <span>Local storage status</span>
-
-                        <strong>
-                            @if (isLocallySaved)
-                            {
-                                <span class="text-success">
-                                    <i class="bi bi-check-circle-fill me-1"></i>
-                                    Saved locally
-                                </span>
-                            }
-                            else if (localSaveFailed)
-                            {
-                                <span class="text-danger">
-                                    <i class="bi bi-exclamation-circle-fill me-1"></i>
-                                    Save failed
-                                </span>
-                            }
-                            else
-                            {
-                                <span class="text-warning">
-                                    <i class="bi bi-clock-history me-1"></i>
-                                    Awaiting local save
-                                </span>
-                            }
-                        </strong>
-                    </div>
-
-                    <div>
-                        <span>Date saved locally</span>
-
-                        <strong>
-                            @(document.SignedPdfSavedAtUtc?
-                                .ToLocalTime()
-                                .ToString("dd MMM yyyy, HH:mm")
-                                ?? "Not saved")
-                        </strong>
-                    </div>
-
-                </div>
-
-                <div class="docuware-details mt-2">
-
-                    <div>
-                        <span>File size</span>
-
-                        <strong>
-                            @IndexModel.FormatFileSize(
-                                document.SignedPdfSizeBytes)
-                        </strong>
-                    </div>
-
-                    <div>
-                        <span>Adobe agreement ID</span>
-
-                        <strong>
-                            @document.AgreementId
-                        </strong>
-                    </div>
-
-                </div>
-
-                <!-- LOCAL SAVE ERROR -->
-                @if (localSaveFailed)
-                {
-                    <div class="alert alert-warning mt-3 mb-0">
-                        <i class="bi bi-exclamation-triangle me-2"></i>
-                        @document.FailureMessage
-                    </div>
-                }
-
-                <hr />
-
-                <!-- DOCUWARE ARCHIVE STATUS -->
-
-                <div class="docuware-details">
-
-                    <div>
-                        <span>DocuWare archive status</span>
-
-                        <strong>
-                            @if (document.IsArchived)
-                            {
-                                <span class="text-success">
-                                    <i class="bi bi-check-circle-fill me-1"></i>
-                                    Saved to DocuWare
-                                </span>
-                            }
-                            else if (archiveFailed)
-                            {
-                                <span class="text-danger">
-                                    <i class="bi bi-exclamation-circle-fill me-1"></i>
-                                    Failed
-                                </span>
-                            }
-                            else if (isLocallySaved)
-                            {
-                                <span class="text-warning">
-                                    <i class="bi bi-clock-history me-1"></i>
-                                    Awaiting DocuWare save
-                                </span>
-                            }
-                            else
-                            {
-                                <span class="text-muted">
-                                    Not yet saved
-                                </span>
-                            }
-                        </strong>
-                    </div>
-
-                    <div>
-                        <span>Date archived</span>
-
-                        <strong>
-                            @(document.ArchivedAtUtc?
-                                .ToLocalTime()
-                                .ToString("dd MMM yyyy, HH:mm")
-                                ?? "Not archived")
-                        </strong>
-                    </div>
-
-                </div>
-
-                <!-- DOCUWARE ARCHIVE ERROR -->
-                @if (archiveFailed &&
-                                     !string.IsNullOrWhiteSpace(document.DocuWareArchiveError))
-                {
-                    <div class="alert alert-warning mt-3 mb-0">
-                        <i class="bi bi-exclamation-triangle me-2"></i>
-                        @document.DocuWareArchiveError
-                    </div>
-                }
-
-                <hr />
-
-                <!-- ACTION BUTTONS -->
-
-                <div class="d-flex flex-wrap gap-2">
-
-                    @if (isLocallySaved)
-                    {
-                        <!-- DOWNLOAD LOCAL PDF -->
-
-                        <a asp-page="/FileCabinet/Index"
-                           asp-page-handler="Download"
-                           asp-route-id="@document.Id"
-                           class="btn btn-primary btn-sm">
-
-                            <i class="bi bi-download me-1"></i>
-                            Download PDF
-
-                        </a>
-                    }
-                    else
-                    {
-                        <!-- SAVE FROM ADOBE SIGN TO LOCAL STORAGE -->
-
-                        <form method="post"
-                              asp-page="/FileCabinet/Index"
-                              asp-page-handler="SaveToFileCabinet"
-                              asp-route-id="@document.Id"
-                              onsubmit="return confirm('Check Adobe Sign and save the completed signed PDF to the local File Cabinet?');">
-
-                            <button type="submit"
-                                    class="btn btn-outline-primary btn-sm">
-
-                                <i class="bi bi-cloud-download me-1"></i>
-                                Save signed PDF locally
-
-                            </button>
-
-                        </form>
-                    }
-
-                    @if (document.IsArchived)
-                    {
-                        <button type="button"
-                                class="btn btn-outline-success btn-sm"
-                                disabled>
-
-                            <i class="bi bi-check-circle me-1"></i>
-                            Saved to DocuWare
-
-                        </button>
-                    }
-                    else if (canArchive)
-                    {
-                        <!-- SEPARATE DOCUWARE REPLACEMENT ACTION -->
-
-                        <form method="post"
-                              asp-page="/FileCabinet/Index"
-                              asp-page-handler="SaveToDocuWare"
-                              asp-route-id="@document.Id"
-                              onsubmit="return confirm('Replace the original PDF section in DocuWare with this signed PDF? The original DocuWare document ID will be preserved.');">
-
-                            <button type="submit"
-                                    class="btn btn-outline-success btn-sm">
-
-                                <i class="bi bi-cloud-arrow-up me-1"></i>
-
-                                @(archiveFailed
-                                    ? "Retry DocuWare Save"
-                                    : "Save to DocuWare")
-
-                            </button>
-
-                        </form>
-                    }
-
-                    <!-- MOVE TO RECYCLE BIN -->
-
-                    <form method="post"
-                          asp-page="/FileCabinet/Index"
-                          asp-page-handler="MoveToRecycleBin"
-                          asp-route-id="@document.Id"
-                          onsubmit="return confirm('Move this document to the Recycle Bin? You can permanently delete it later from the Recycle Bin.');">
-
-                        <button type="submit"
-                                class="btn btn-outline-danger btn-sm">
-
-                            <i class="bi bi-trash me-1"></i>
-                            Move to Recycle Bin
-
-                        </button>
-
-                    </form>
-
-                </div>
-
-            </article>
+<style>
+    :root {
+        --fc-bg: #17191d;
+        --fc-panel: #1d2025;
+        --fc-panel-header: #22252b;
+        --fc-row: #1b1e23;
+        --fc-row-hover: #252931;
+        --fc-border: #343941;
+        --fc-border-soft: #2b3037;
+        --fc-text: #edf0f6;
+        --fc-muted: #9ba5b4;
+        --fc-purple: #a78bfa;
+        --fc-green: #4ade80;
+        --fc-yellow: #fbbf24;
+        --fc-red: #fb7185;
+        --fc-blue: #60a5fa;
+    }
+
+    .file-cabinet-page {
+        color: var(--fc-text);
+        padding-bottom: 2rem;
+    }
+
+    /* Page heading */
+    .fc-page-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 1rem;
+        padding: 1.2rem 1.4rem;
+        margin-bottom: 1.4rem;
+        background: var(--fc-panel);
+        border: 1px solid var(--fc-border);
+        border-radius: 13px;
+    }
+
+    .fc-page-title {
+        display: flex;
+        align-items: center;
+        gap: .7rem;
+        margin: 0;
+        color: #fff;
+        font-size: 1.35rem;
+        font-weight: 650;
+    }
+
+        .fc-page-title i {
+            color: var(--fc-purple);
         }
 
-    </div>
+    .fc-page-subtitle {
+        color: var(--fc-muted);
+        margin: .35rem 0 0;
+        font-size: .87rem;
+    }
 
-    <div id="folderEmpty" class="empty-state d-none">
-        <i class="bi bi-folder2-open"></i>
-        <h3>This folder is empty</h3>
-        <p>
-            There are no documents in this category.
-        </p>
-    </div>
-}
-else
-{
-    <div class="content-panel">
+    .fc-back-button {
+        border: 1px solid #555c68;
+        color: #d7dce5;
+        background: transparent;
+        border-radius: 8px;
+        padding: .55rem .9rem;
+    }
 
-        <div class="empty-state">
-            <i class="bi bi-folder2-open"></i>
+        .fc-back-button:hover {
+            color: #fff;
+            border-color: var(--fc-purple);
+            background: rgba(167, 139, 250, .1);
+        }
 
-            <h3>Your File Cabinet is empty</h3>
+    /* Alerts */
+    .fc-alert {
+        border-radius: 9px;
+        border: 1px solid transparent;
+        background: var(--fc-panel);
+        color: var(--fc-text);
+    }
 
-            <p>
-                Your Adobe Sign agreement workflows will appear here.
-                Once an agreement is signed, you can save its PDF locally
-                and then separately save it back to DocuWare.
+        .fc-alert.alert-success {
+            border-color: rgba(34, 197, 94, .4);
+        }
+
+        .fc-alert.alert-danger {
+            border-color: rgba(248, 113, 113, .4);
+        }
+
+        .fc-alert .btn-close {
+            filter: invert(1);
+        }
+
+    /* Statistics */
+    .fc-stat-card {
+        height: 100%;
+        background: linear-gradient(145deg, #242830, #1b1e23);
+        border: 1px solid var(--fc-border);
+        border-radius: 12px;
+        transition: border-color .2s ease, transform .2s ease;
+    }
+
+        .fc-stat-card:hover {
+            transform: translateY(-2px);
+            border-color: #5b526e;
+        }
+
+        .fc-stat-card .card-body {
+            padding: 1.1rem 1.2rem;
+        }
+
+    .fc-stat-label {
+        color: var(--fc-muted);
+        font-size: .8rem;
+        margin-bottom: .4rem;
+    }
+
+    .fc-stat-value {
+        color: #fff;
+        font-size: 1.8rem;
+        font-weight: 700;
+        margin: 0;
+    }
+
+    .fc-stat-icon {
+        width: 43px;
+        height: 43px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 11px;
+        font-size: 1.3rem;
+        color: var(--fc-purple);
+        background: rgba(167, 139, 250, .12);
+    }
+
+        .fc-stat-icon.success {
+            color: var(--fc-green);
+            background: rgba(34, 197, 94, .1);
+        }
+
+        .fc-stat-icon.warning {
+            color: var(--fc-yellow);
+            background: rgba(245, 158, 11, .1);
+        }
+
+        .fc-stat-icon.danger {
+            color: var(--fc-red);
+            background: rgba(248, 113, 113, .1);
+        }
+
+    /* Panels */
+    .fc-panel {
+        background: var(--fc-panel);
+        border: 1px solid var(--fc-border);
+        border-radius: 13px;
+        overflow: hidden;
+    }
+
+    .fc-panel-header {
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        flex-wrap: wrap;
+        gap: 1rem;
+        padding: 1rem 1.2rem;
+        background: var(--fc-panel-header);
+        border-bottom: 1px solid var(--fc-border-soft);
+    }
+
+    .fc-panel-title {
+        display: flex;
+        align-items: center;
+        gap: .65rem;
+        margin: 0;
+        color: #f5f6fa;
+        font-size: 1rem;
+        font-weight: 650;
+    }
+
+        .fc-panel-title i {
+            color: var(--fc-purple);
+        }
+
+    .fc-panel-body {
+        padding: 1.1rem;
+    }
+
+    /* Folder navigation */
+    .fc-folder-panel .fc-panel-body {
+        color: var(--fc-text);
+    }
+
+    .fc-folder-panel .card,
+    .fc-folder-panel .list-group-item {
+        color: var(--fc-text);
+        background: var(--fc-row);
+        border-color: var(--fc-border);
+    }
+
+    .fc-folder-panel .text-muted {
+        color: var(--fc-muted) !important;
+    }
+
+    /* Search */
+    .fc-search {
+        width: 100%;
+        max-width: 340px;
+    }
+
+        .fc-search .input-group-text {
+            color: #b9c1cf;
+            background: #292d34;
+            border: 1px solid #414751;
+            border-right: 0;
+            border-radius: 8px 0 0 8px;
+        }
+
+        .fc-search .form-control {
+            color: #f3f4f6;
+            background: #15171a;
+            border: 1px solid #414751;
+            border-left: 0;
+            border-radius: 0 8px 8px 0;
+            font-size: .86rem;
+            padding: .65rem .8rem;
+        }
+
+            .fc-search .form-control::placeholder {
+                color: #818b9a;
+            }
+
+            .fc-search .form-control:focus {
+                color: #fff;
+                background: #15171a;
+                border-color: var(--fc-purple);
+                box-shadow: 0 0 0 .15rem rgba(167, 139, 250, .12);
+            }
+
+    /* Document register */
+    .fc-register {
+        width: 100%;
+    }
+
+    .fc-register-header {
+        display: grid;
+        grid-template-columns: minmax(115px, .8fr) minmax(220px, 2fr) minmax(125px, .9fr) minmax(145px, 1fr) minmax(190px, 1.25fr);
+        gap: 1rem;
+        padding: .8rem 1rem;
+        color: #9da7b6;
+        background: #171a1f;
+        border: 1px solid var(--fc-border-soft);
+        border-radius: 8px;
+        text-transform: uppercase;
+        letter-spacing: .055em;
+        font-size: .69rem;
+        font-weight: 700;
+    }
+
+    .fc-document-row {
+        display: grid;
+        grid-template-columns: minmax(115px, .8fr) minmax(220px, 2fr) minmax(125px, .9fr) minmax(145px, 1fr) minmax(190px, 1.25fr);
+        gap: 1rem;
+        align-items: center;
+        padding: 1rem;
+        margin-top: .65rem;
+        background: var(--fc-row);
+        border: 1px solid var(--fc-border);
+        border-radius: 9px;
+        transition: background .18s ease, border-color .18s ease;
+    }
+
+        .fc-document-row:hover {
+            background: var(--fc-row-hover);
+            border-color: #555064;
+        }
+
+    .fc-column {
+        min-width: 0;
+    }
+
+    .fc-column-label {
+        display: none;
+        color: var(--fc-muted);
+        font-size: .68rem;
+        font-weight: 700;
+        text-transform: uppercase;
+        letter-spacing: .05em;
+        margin-bottom: .35rem;
+    }
+
+    /* Document ID */
+    .fc-document-id {
+        display: inline-flex;
+        align-items: center;
+        gap: .4rem;
+        max-width: 100%;
+        padding: .4rem .55rem;
+        color: #d7c9ff;
+        background: rgba(167, 139, 250, .1);
+        border: 1px solid rgba(167, 139, 250, .25);
+        border-radius: 6px;
+        font-family: Consolas, "Courier New", monospace;
+        font-size: .8rem;
+        font-weight: 650;
+        overflow-wrap: anywhere;
+    }
+
+    .fc-copy-id {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        width: 27px;
+        height: 27px;
+        flex-shrink: 0;
+        color: #b9a6f7;
+        background: transparent;
+        border: 1px solid transparent;
+        border-radius: 5px;
+        cursor: pointer;
+        transition: all .15s ease;
+    }
+
+        .fc-copy-id:hover {
+            color: #fff;
+            background: rgba(167, 139, 250, .15);
+            border-color: rgba(167, 139, 250, .3);
+        }
+
+    /* Document information */
+    .fc-document-name {
+        display: flex;
+        align-items: flex-start;
+        gap: .6rem;
+        color: #f1f3f7;
+        font-size: .91rem;
+        font-weight: 650;
+        line-height: 1.4;
+        overflow-wrap: anywhere;
+        margin: 0 0 .4rem;
+    }
+
+        .fc-document-name i {
+            flex-shrink: 0;
+            color: #f87171;
+            font-size: 1rem;
+            margin-top: .1rem;
+        }
+
+    .fc-document-category {
+        color: var(--fc-muted);
+        font-size: .75rem;
+    }
+
+    .fc-document-date {
+        color: #c5ccd7;
+        font-size: .79rem;
+        line-height: 1.5;
+    }
+
+        .fc-document-date small {
+            display: block;
+            color: var(--fc-muted);
+            font-size: .7rem;
+        }
+
+    /* Status */
+    .fc-status-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: .35rem;
+        padding: .38rem .65rem;
+        border: 1px solid transparent;
+        border-radius: 20px;
+        font-size: .73rem;
+        font-weight: 650;
+        white-space: nowrap;
+    }
+
+        .fc-status-badge i {
+            font-size: .65rem;
+        }
+
+    .fc-status-success {
+        color: #86efac;
+        background: rgba(34, 197, 94, .09);
+        border-color: rgba(34, 197, 94, .25);
+    }
+
+    .fc-status-warning {
+        color: #fcd34d;
+        background: rgba(245, 158, 11, .09);
+        border-color: rgba(245, 158, 11, .25);
+    }
+
+    .fc-status-danger {
+        color: #fda4af;
+        background: rgba(248, 113, 113, .09);
+        border-color: rgba(248, 113, 113, .25);
+    }
+
+    .fc-status-neutral {
+        color: #cbd5e1;
+        background: rgba(148, 163, 184, .09);
+        border-color: rgba(148, 163, 184, .2);
+    }
+
+    .fc-category-badge {
+        display: inline-flex;
+        align-items: center;
+        gap: .35rem;
+        padding: .3rem .6rem;
+        color: #d7c9ff;
+        background: rgba(167, 139, 250, .08);
+        border: 1px solid rgba(167, 139, 250, .2);
+        border-radius: 20px;
+        font-size: .72rem;
+        font-weight: 600;
+    }
+
+    /* Actions */
+    .fc-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: .4rem;
+    }
+
+    .fc-action-button {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: .35rem;
+        min-height: 34px;
+        padding: .4rem .6rem;
+        border-radius: 7px;
+        font-size: .73rem;
+        font-weight: 600;
+        white-space: nowrap;
+        transition: all .18s ease;
+    }
+
+    .fc-action-download {
+        color: #93c5fd;
+        border: 1px solid #35618f;
+        background: rgba(59, 130, 246, .07);
+    }
+
+        .fc-action-download:hover {
+            color: #fff;
+            border-color: #60a5fa;
+            background: rgba(59, 130, 246, .18);
+        }
+
+    .fc-action-save {
+        color: #4ade80;
+        border: 1px solid #16794a;
+        background: rgba(34, 197, 94, .06);
+    }
+
+        .fc-action-save:hover {
+            color: #fff;
+            border-color: #22c55e;
+            background: rgba(34, 197, 94, .16);
+        }
+
+    .fc-action-archive {
+        color: #c4b5fd;
+        border: 1px solid #6850a3;
+        background: rgba(139, 92, 246, .08);
+    }
+
+        .fc-action-archive:hover {
+            color: #fff;
+            border-color: var(--fc-purple);
+            background: rgba(139, 92, 246, .2);
+        }
+
+    .fc-action-remove {
+        color: #fb7185;
+        border: 1px solid #8d3948;
+        background: rgba(248, 113, 113, .06);
+    }
+
+        .fc-action-remove:hover {
+            color: #fff;
+            border-color: #fb7185;
+            background: rgba(248, 113, 113, .16);
+        }
+
+    .fc-action-button:focus-visible,
+    .fc-copy-id:focus-visible,
+    .fc-back-button:focus-visible {
+        outline: 2px solid var(--fc-purple);
+        outline-offset: 2px;
+    }
+
+    /* Archive details */
+    .fc-extra-details {
+        grid-column: 1 / -1;
+        display: flex;
+        flex-wrap: wrap;
+        gap: .5rem 1.5rem;
+        padding-top: .7rem;
+        margin-top: .15rem;
+        border-top: 1px solid var(--fc-border-soft);
+        color: var(--fc-muted);
+        font-size: .75rem;
+    }
+
+        .fc-extra-details strong {
+            color: #cbd2df;
+            font-weight: 600;
+        }
+
+    .fc-archive-error {
+        grid-column: 1 / -1;
+        color: #fecaca;
+        background: rgba(127, 29, 29, .18);
+        border: 1px solid rgba(248, 113, 113, .35);
+        border-radius: 8px;
+        padding: .6rem .75rem;
+        font-size: .78rem;
+    }
+
+    /* Empty states */
+    .fc-empty-state {
+        text-align: center;
+        padding: 3.5rem 1rem;
+    }
+
+        .fc-empty-state > i {
+            color: #747d8b;
+            font-size: 3rem;
+        }
+
+        .fc-empty-state h5 {
+            color: #e5e7eb;
+            margin-top: 1rem;
+            font-weight: 650;
+        }
+
+        .fc-empty-state p {
+            color: var(--fc-muted);
+            margin-bottom: 0;
+            font-size: .9rem;
+        }
+
+    /* Responsive register */
+    @@media (max-width: 1100px) {
+        .fc-register-header {
+            display: none;
+        }
+
+        .fc-document-row {
+            grid-template-columns: minmax(100px, .8fr) minmax(180px, 2fr);
+            gap: .9rem 1.2rem;
+        }
+
+        .fc-column-label {
+            display: block;
+        }
+
+        .fc-actions {
+            justify-content: flex-start;
+        }
+
+        .fc-extra-details {
+            grid-column: 1 / -1;
+        }
+    }
+
+    @@media (max-width: 600px) {
+        .fc-page-header {
+            align-items: flex-start;
+        }
+
+        .fc-document-row {
+            grid-template-columns: 1fr;
+            gap: .8rem;
+            padding: .9rem;
+        }
+
+        .fc-column-label {
+            margin-bottom: .3rem;
+        }
+
+        .fc-actions {
+            padding-top: .7rem;
+            border-top: 1px solid var(--fc-border-soft);
+        }
+
+        .fc-action-button {
+            flex: 1 1 auto;
+        }
+
+        .fc-search {
+            max-width: none;
+        }
+
+        .fc-panel-header {
+            align-items: stretch;
+        }
+
+        .fc-panel-body {
+            padding: .75rem;
+        }
+
+        .fc-stat-value {
+            font-size: 1.5rem;
+        }
+
+        .fc-extra-details {
+            display: grid;
+            grid-template-columns: 1fr;
+            gap: .45rem;
+        }
+    }
+
+    .fc-search-hidden {
+        display: none !important;
+    }
+</style>
+
+<div class="container-fluid py-3 file-cabinet-page">
+
+    <!-- Page heading -->
+    <div class="fc-page-header">
+        <div>
+            <h2 class="fc-page-title">
+                <i class="bi bi-archive"></i>
+                File Cabinet
+            </h2>
+            <p class="fc-page-subtitle">
+                Manage signed documents, track document IDs and monitor DocuWare archiving.
             </p>
+        </div>
 
-            <a asp-page="/RecycleBin/Index"
-               class="btn btn-outline-secondary mt-3">
+        <a asp-page="/Index" class="btn fc-back-button">
+            <i class="bi bi-arrow-left me-1"></i>
+            Back to Dashboard
+        </a>
+    </div>
 
-                <i class="bi bi-trash me-1"></i>
-                Open Recycle Bin
+    <!-- Feedback messages -->
+    @if (TempData["SuccessMessage"] != null)
+    {
+        <div class="alert alert-success alert-dismissible fade show fc-alert" role="alert">
+            <i class="bi bi-check-circle me-2"></i>
+            @TempData["SuccessMessage"]
+            <button type="button" class="btn-close" data-bs-dismiss="alert"
+                    aria-label="Close"></button>
+        </div>
+    }
 
-            </a>
+    @if (TempData["ErrorMessage"] != null)
+    {
+        <div class="alert alert-danger alert-dismissible fade show fc-alert" role="alert">
+            <i class="bi bi-exclamation-triangle me-2"></i>
+            @TempData["ErrorMessage"]
+            <button type="button" class="btn-close" data-bs-dismiss="alert"
+                    aria-label="Close"></button>
+        </div>
+    }
+
+    <!-- Statistics -->
+    <div class="row g-3 mb-4">
+
+        <div class="col-12 col-sm-6 col-xl-3">
+            <div class="card fc-stat-card">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-center">
+                        <div>
+                            <div class="fc-stat-label">Total Documents</div>
+                            <h3 class="fc-stat-value">@Model.TotalDocuments</h3>
+                        </div>
+                        <div class="fc-stat-icon">
+                            <i class="bi bi-files"></i>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-sm-6 col-xl-3">
+            <div class="card fc-stat-card">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-center">
+                        <div>
+                            <div class="fc-stat-label">Saved Locally</div>
+                            <h3 class="fc-stat-value">@Model.SavedDocuments</h3>
+                        </div>
+                        <div class="fc-stat-icon success">
+                            <i class="bi bi-file-earmark-pdf"></i>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-sm-6 col-xl-3">
+            <div class="card fc-stat-card">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-center">
+                        <div>
+                            <div class="fc-stat-label">Pending DocuWare Archive</div>
+                            <h3 class="fc-stat-value">@Model.PendingArchiveDocuments</h3>
+                        </div>
+                        <div class="fc-stat-icon warning">
+                            <i class="bi bi-cloud-upload"></i>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </div>
+
+        <div class="col-12 col-sm-6 col-xl-3">
+            <div class="card fc-stat-card">
+                <div class="card-body">
+                    <div class="d-flex justify-content-between align-items-center">
+                        <div>
+                            <div class="fc-stat-label">Archive Failures</div>
+                            <h3 class="fc-stat-value">@Model.FailedArchiveDocuments</h3>
+                        </div>
+                        <div class="fc-stat-icon danger">
+                            <i class="bi bi-exclamation-circle"></i>
+                        </div>
+                    </div>
+                </div>
+            </div>
         </div>
 
     </div>
+
+    <!-- Folder navigation -->
+    <div class="fc-panel fc-folder-panel mb-4">
+        <div class="fc-panel-header">
+            <h5 class="fc-panel-title">
+                <i class="bi bi-folder2-open"></i>
+                Document Folders
+            </h5>
+        </div>
+
+        <div class="fc-panel-body">
+            <partial name="_FolderCabinet" model="folderModel" />
+        </div>
+    </div>
+
+    <!-- Document register -->
+    <div class="fc-panel">
+
+        <div class="fc-panel-header">
+            <div>
+                <h5 class="fc-panel-title">
+                    <i class="bi bi-file-earmark-text"></i>
+                    Document Register
+                </h5>
+                <div class="text-secondary small mt-1">
+                    Track document IDs, signing status and archive activity.
+                </div>
+            </div>
+
+            <div class="input-group fc-search">
+                <span class="input-group-text">
+                    <i class="bi bi-search"></i>
+                </span>
+
+                <input type="search"
+                       id="documentSearch"
+                       class="form-control"
+                       placeholder="Search by ID, filename or status..."
+                       aria-label="Search documents" />
+            </div>
+        </div>
+
+        <div class="fc-panel-body">
+
+            @if (Model.Documents == null || !Model.Documents.Any())
+            {
+                <div class="fc-empty-state">
+                    <i class="bi bi-folder2-open"></i>
+                    <h5>Your File Cabinet is empty</h5>
+                    <p>
+                        Signed documents will appear here when they are available.
+                    </p>
+                </div>
+            }
+            else
+            {
+                <div id="documentList">
+
+                    <!-- Register column headings -->
+                    <div class="fc-register-header">
+                        <div>Document ID</div>
+                        <div>Document</div>
+                        <div>Signing status</div>
+                        <div>Archive status</div>
+                        <div>Actions</div>
+                    </div>
+
+                    @foreach (var document in Model.Documents)
+                    {
+                        var category = DocumentCategorizer.Resolve(
+                            null,
+                            null,
+                            document.FileName);
+
+                        var status = document.Status ?? "Unknown";
+                        var isAvailable = document.IsAvailableInFileCabinet;
+                        var isArchived = document.IsArchived;
+
+                        var archiveFailed = string.Equals(
+                            document.DocuWareArchiveStatus,
+                            "Failed",
+                            StringComparison.OrdinalIgnoreCase);
+
+                        var archiveStatus = isArchived
+                            ? "Archived"
+                            : archiveFailed
+                                ? "Failed"
+                                : "Pending";
+
+                        var archiveStatusClass = isArchived
+                            ? "fc-status-success"
+                            : archiveFailed
+                                ? "fc-status-danger"
+                                : "fc-status-warning";
+
+                        var archiveStatusIcon = isArchived
+                            ? "bi-check-circle-fill"
+                            : archiveFailed
+                                ? "bi-exclamation-circle-fill"
+                                : "bi-hourglass-split";
+
+                        <div class="fc-document-row"
+                             data-folder-item
+                             data-category="@category.Name.ToLowerInvariant()"
+                             data-search="@($"{document.Id} {document.FileName} {status} {category.Name} {document.DocuWareArchiveStatus} {document.DocuWareArchiveError}".ToLowerInvariant())">
+
+                            <!-- Document ID -->
+                            <div class="fc-column">
+                                <div class="fc-column-label">Document ID</div>
+
+                                <div class="d-flex align-items-center gap-1">
+                                    <span class="fc-document-id">
+                                        <i class="bi bi-hash"></i>
+                                        <span>@document.Id</span>
+                                    </span>
+
+                                    <button type="button"
+                                            class="fc-copy-id"
+                                            data-copy-id="@document.Id"
+                                            title="Copy document ID"
+                                            aria-label="Copy document ID @document.Id">
+                                        <i class="bi bi-copy"></i>
+                                    </button>
+                                </div>
+                            </div>
+
+                            <!-- Document information -->
+                            <div class="fc-column">
+                                <div class="fc-column-label">Document</div>
+
+                                <h6 class="fc-document-name">
+                                    <i class="bi bi-file-earmark-pdf"></i>
+                                    <span>@document.FileName</span>
+                                </h6>
+
+                                <span class="fc-category-badge">
+                                    <i class="bi bi-folder"></i>
+                                    @category.Name
+                                </span>
+                            </div>
+
+                            <!-- Signing status -->
+                            <div class="fc-column">
+                                <div class="fc-column-label">Signing status</div>
+
+                                <span class="fc-status-badge fc-status-neutral">
+                                    <i class="bi bi-file-earmark-check"></i>
+                                    @status
+                                </span>
+                            </div>
+
+                            <!-- Archive status -->
+                            <div class="fc-column">
+                                <div class="fc-column-label">Archive status</div>
+
+                                <div class="mb-2">
+                                    <span class="fc-status-badge @archiveStatusClass">
+                                        <i class="bi @archiveStatusIcon"></i>
+                                        @archiveStatus
+                                    </span>
+                                </div>
+
+                                <div class="fc-document-date">
+                                    @if (isAvailable)
+                                    {
+                                        <span class="fc-status-success">
+                                            <i class="bi bi-check-circle me-1"></i>
+                                            Local PDF saved
+                                        </span>
+                                    }
+                                    else
+                                    {
+                                        <span class="fc-status-warning">
+                                            <i class="bi bi-clock me-1"></i>
+                                            Local PDF not saved
+                                        </span>
+                                    }
+                                </div>
+                            </div>
+
+                            <!-- Actions -->
+                            <div class="fc-column">
+                                <div class="fc-column-label">Actions</div>
+
+                                <div class="fc-actions">
+
+                                    @if (isAvailable)
+                                    {
+                                        <form method="get"
+                                              asp-page-handler="Download">
+                                            <input type="hidden"
+                                                   name="id"
+                                                   value="@document.Id" />
+
+                                            <button type="submit"
+                                                    class="btn fc-action-button fc-action-download"
+                                                    title="Download PDF">
+                                                <i class="bi bi-download"></i>
+                                                Download
+                                            </button>
+                                        </form>
+                                    }
+                                    else
+                                    {
+                                        <form method="post"
+                                              asp-page-handler="SaveToFileCabinet">
+                                            <input type="hidden"
+                                                   name="id"
+                                                   value="@document.Id" />
+
+                                            <button type="submit"
+                                                    class="btn fc-action-button fc-action-save"
+                                                    title="Save PDF locally">
+                                                <i class="bi bi-cloud-download"></i>
+                                                Save PDF
+                                            </button>
+                                        </form>
+                                    }
+
+                                    @if (isAvailable && !isArchived)
+                                    {
+                                        <form method="post"
+                                              asp-page-handler="SaveToDocuWare"
+                                              onsubmit="return confirm('Save this signed PDF to DocuWare?');">
+                                            <input type="hidden"
+                                                   name="id"
+                                                   value="@document.Id" />
+
+                                            <button type="submit"
+                                                    class="btn fc-action-button fc-action-archive"
+                                                    title="Archive in DocuWare">
+                                                <i class="bi bi-cloud-upload"></i>
+                                                Archive
+                                            </button>
+                                        </form>
+                                    }
+
+                                    <form method="post"
+                                          asp-page-handler="MoveToRecycleBin"
+                                          onsubmit="return confirm('Move this document to the recycle bin?');">
+                                        <input type="hidden"
+                                               name="id"
+                                               value="@document.Id" />
+
+                                        <button type="submit"
+                                                class="btn fc-action-button fc-action-remove"
+                                                title="Remove document">
+                                            <i class="bi bi-trash"></i>
+                                            Remove
+                                        </button>
+                                    </form>
+
+                                </div>
+                            </div>
+
+                            <!-- Additional document details -->
+                            <div class="fc-extra-details">
+
+                                <span>
+                                    <strong>Saved locally:</strong>
+                                    @(document.SignedPdfSavedAtUtc?.ToLocalTime().ToString("dd MMM yyyy, HH:mm") ?? "Not saved")
+                                </span>
+
+                                <span>
+                                    <strong>Archived:</strong>
+                                    @(document.ArchivedAtUtc?.ToLocalTime().ToString("dd MMM yyyy, HH:mm") ?? "Not archived")
+                                </span>
+
+                                @if (document.SignedPdfSizeBytes > 0)
+                                {
+                                    <span>
+                                        <strong>File size:</strong>
+                                        @FormatSize(document.SignedPdfSizeBytes ?? 0)
+                                    </span>
+                                }
+
+                                @if (!string.IsNullOrWhiteSpace(document.DocuWareArchiveStatus))
+                                {
+                                    <span>
+                                        <strong>DocuWare response:</strong>
+                                        @document.DocuWareArchiveStatus
+                                    </span>
+                                }
+
+                            </div>
+
+                            @if (!string.IsNullOrWhiteSpace(document.DocuWareArchiveError))
+                            {
+                                <div class="fc-archive-error">
+                                    <strong>
+                                        <i class="bi bi-exclamation-triangle me-1"></i>
+                                        DocuWare archive error:
+                                    </strong>
+                                    @document.DocuWareArchiveError
+                                </div>
+                            }
+
+                        </div>
+                    }
+
+                </div>
+
+                <div id="noSearchResults" class="fc-empty-state d-none">
+                    <i class="bi bi-search"></i>
+                    <h5>No matching documents</h5>
+                    <p>
+                        Try searching with a different document ID, filename or status.
+                    </p>
+                </div>
+            }
+
+        </div>
+    </div>
+
+</div>
+
+@functions {
+    private static string FormatSize(long bytes)
+    {
+        if (bytes <= 0)
+        {
+            return "0 B";
+        }
+
+        string[] units = { "B", "KB", "MB", "GB", "TB" };
+        double size = bytes;
+        int unitIndex = 0;
+
+        while (size >= 1024 && unitIndex < units.Length - 1)
+        {
+            size /= 1024;
+            unitIndex++;
+        }
+
+        return $"{size:0.##} {units[unitIndex]}";
+    }
 }
 
-<script>
-    document.addEventListener("DOMContentLoaded", function () {
+@section Scripts {
+    <script>
+        document.addEventListener("DOMContentLoaded", function () {
 
-        const folderButtons = document.querySelectorAll(
-            ".category-filter[data-category-filter]"
-        );
+            const searchInput = document.getElementById("documentSearch");
 
-        const folderItems = document.querySelectorAll(
-            "[data-folder-item]"
-        );
+            const documentRows = Array.from(
+                document.querySelectorAll("[data-folder-item]")
+            );
 
-        const emptyState = document.getElementById("folderEmpty");
+            const noResults = document.getElementById("noSearchResults");
 
-        folderButtons.forEach(function (button) {
+            // Search document ID, filename, category and status.
+            function applyDocumentFilters() {
 
-            button.addEventListener("click", function () {
-
-                const selectedCategory =
-                    (button.dataset.categoryFilter || "all").toLowerCase();
+                const searchTerm = (searchInput?.value || "")
+                    .trim()
+                    .toLowerCase();
 
                 let visibleCount = 0;
 
-                folderItems.forEach(function (item) {
+                documentRows.forEach(function (row) {
 
-                    const category =
-                        (item.dataset.category || "").toLowerCase();
+                    const searchText =
+                        (row.getAttribute("data-search") || row.textContent || "")
+                            .toLowerCase();
 
-                    const visible =
-                        selectedCategory === "all" ||
-                        category === selectedCategory;
+                    const matchesSearch = searchText.includes(searchTerm);
 
-                    item.style.display = visible ? "" : "none";
+                    const matchesCategory = !row.classList.contains("d-none");
 
-                    if (visible) {
+                    const isVisible = matchesSearch && matchesCategory;
+
+                    row.classList.toggle("fc-search-hidden", !isVisible);
+
+                    if (isVisible) {
                         visibleCount++;
                     }
                 });
 
-                if (emptyState) {
-                    emptyState.classList.toggle(
+                if (noResults) {
+                    noResults.classList.toggle(
                         "d-none",
-                        visibleCount > 0
+                        visibleCount > 0 || documentRows.length === 0
                     );
                 }
+            }
+
+            if (searchInput) {
+                searchInput.addEventListener("input", applyDocumentFilters);
+            }
+
+            // Folder/category filtering.
+            document.querySelectorAll("[data-category-filter]").forEach(function (button) {
+
+                button.addEventListener("click", function () {
+
+                    const selectedCategory =
+                        (button.getAttribute("data-category-filter") || "")
+                            .toLowerCase();
+
+                    documentRows.forEach(function (row) {
+
+                        const rowCategory =
+                            (row.getAttribute("data-category") || "")
+                                .toLowerCase();
+
+                        const matchesCategory =
+                            selectedCategory === "" ||
+                            selectedCategory === "all" ||
+                            rowCategory === selectedCategory;
+
+                        row.classList.toggle("d-none", !matchesCategory);
+                    });
+
+                    applyDocumentFilters();
+                });
             });
+
+            // Copy document ID.
+            document.querySelectorAll("[data-copy-id]").forEach(function (button) {
+
+                button.addEventListener("click", async function () {
+
+                    const documentId = button.getAttribute("data-copy-id");
+
+                    if (!documentId) {
+                        return;
+                    }
+
+                    try {
+                        await navigator.clipboard.writeText(documentId);
+
+                        const icon = button.querySelector("i");
+
+                        if (icon) {
+                            icon.className = "bi bi-check2";
+                        }
+
+                        button.title = "Copied";
+
+                        window.setTimeout(function () {
+                            if (icon) {
+                                icon.className = "bi bi-copy";
+                            }
+
+                            button.title = "Copy document ID";
+                        }, 1500);
+                    }
+                    catch {
+                        // Fallback for browsers where Clipboard API is unavailable.
+                        const temporaryInput = document.createElement("textarea");
+
+                        temporaryInput.value = documentId;
+                        temporaryInput.style.position = "fixed";
+                        temporaryInput.style.opacity = "0";
+
+                        document.body.appendChild(temporaryInput);
+                        temporaryInput.select();
+
+                        try {
+                            document.execCommand("copy");
+                        }
+                        finally {
+                            temporaryInput.remove();
+                        }
+                    }
+                });
+            });
+
+            applyDocumentFilters();
         });
-    });
-</script>
+    </script>
+}

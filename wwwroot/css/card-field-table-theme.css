@@ -1,0 +1,450 @@
+﻿/* ==========================================================
+   REFERENCE-MATCHING CARD, FORM FIELD AND TABLE OVERRIDES
+   Append this file AFTER your existing site stylesheet.
+   Keeps your existing layout and component class names.
+========================================================== */
+
+:root {
+    --bg: #111213;
+    --canvas: #111213;
+    --ink: #e8e9eb;
+    --muted: #999da4;
+    --line: #303236;
+    --blue: #4f8cff;
+    --c-blue: #4f8cff;
+    --glass: #1b1c1e;
+    --glass2: #202124;
+    --bs-body-bg: #111213;
+    --bs-body-color: #e8e9eb;
+    --bs-border-color: #303236;
+    --bs-emphasis-color: #f4f5f6;
+    --bs-heading-color: #f4f5f6;
+    --bs-secondary-color: #999da4;
+    --bs-tertiary-color: #858a92;
+    --bs-secondary-bg: #202124;
+    --bs-tertiary-bg: #18191b;
+    --bs-card-bg: #1b1c1e;
+    --bs-card-cap-bg: #202124;
+    color-scheme: dark;
+}
+
+/* The screenshot has a plain charcoal canvas, not an aurora background. */
+body::before,
+body::after {
+    display: none !important;
+    animation: none !important;
+}
+
+/* Shared solid panel surface. */
+.content-panel,
+.card,
+.docuware-card,
+.stat-card,
+.document-tracking-table-wrapper,
+.results-panel {
+    background: #1b1c1e !important;
+    border: 1px solid #303236 !important;
+    border-radius: 18px;
+    box-shadow: none !important;
+    -webkit-backdrop-filter: none !important;
+    backdrop-filter: none !important;
+}
+
+.content-panel {
+    padding: 28px;
+}
+
+.card,
+.docuware-card {
+    padding: 20px;
+}
+
+    /* Remove the animated glass-shine layer from cards and panels. */
+    .card::before,
+    .content-panel::before,
+    .stat-card::before,
+    .docuware-card::before,
+    .card:hover::before,
+    .content-panel:hover::before,
+    .stat-card:hover::before,
+    .docuware-card:hover::before {
+        content: none !important;
+        display: none !important;
+    }
+
+    .card > *,
+    .content-panel > *,
+    .stat-card > *,
+    .docuware-card > * {
+        position: static;
+        z-index: auto;
+    }
+
+    .card:hover,
+    .content-panel:hover,
+    .docuware-card:hover,
+    .stat-card:hover {
+        transform: none !important;
+        border-color: #3a3d42 !important;
+        background: #1b1c1e !important;
+        box-shadow: none !important;
+    }
+
+.stat-card {
+    border-top-width: 1px !important;
+    min-height: 104px;
+}
+
+/* Section headings: compact blue marker like the reference. */
+.section-heading h2 {
+    border-left-color: #4f8cff;
+}
+
+.panel-title {
+    color: #e8e9eb;
+    font-size: 16px;
+    font-weight: 650;
+}
+
+/* Form labels and controls. */
+.form-label,
+label {
+    color: #e4e5e7;
+}
+
+.form-label {
+    margin-bottom: 9px;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.form-control,
+.form-select,
+textarea.form-control,
+input.form-control,
+select.form-select {
+    min-height: 58px;
+    padding: 14px 16px;
+    color: #e8e9eb;
+    background-color: #151618;
+    border: 1px solid #34373b;
+    border-radius: 12px;
+    box-shadow: none;
+    font-family: Inter, "Segoe UI", Arial, sans-serif;
+    font-size: 15px;
+    transition: border-color .18s ease, box-shadow .18s ease, background-color .18s ease;
+}
+
+textarea.form-control {
+    min-height: 116px;
+    resize: vertical;
+}
+
+.form-control::placeholder,
+.form-select:invalid,
+.form-control::-webkit-input-placeholder {
+    color: #858a92;
+    opacity: 1;
+}
+
+.form-control:hover,
+.form-select:hover {
+    border-color: #45494f;
+}
+
+.form-control:focus,
+.form-select:focus {
+    color: #f0f1f2;
+    background-color: #151618;
+    border-color: #4f8cff;
+    outline: 0;
+    box-shadow: 0 0 0 3px rgba(79, 140, 255, .18);
+}
+
+.form-control:disabled,
+.form-select:disabled {
+    color: #8b9097;
+    background-color: #1a1b1d;
+    border-color: #2b2e32;
+    opacity: .75;
+}
+
+.form-select option {
+    color: #e8e9eb;
+    background: #1b1c1e;
+}
+
+input[type="date"],
+input[type="datetime-local"],
+input[type="time"] {
+    color-scheme: dark;
+}
+
+/* File-drop areas and uploaded-file rows.
+   These selectors cover common names; retain the class used by your .cshtml. */
+.upload-zone,
+.upload-dropzone,
+.file-upload-zone,
+.file-drop-zone,
+.drop-zone {
+    padding: 24px;
+    color: #e8e9eb;
+    background: #171819;
+    border: 1px dashed rgba(79, 140, 255, .78);
+    border-radius: 16px;
+    transition: background-color .18s ease, border-color .18s ease;
+}
+
+    .upload-zone:hover,
+    .upload-dropzone:hover,
+    .file-upload-zone:hover,
+    .file-drop-zone:hover,
+    .drop-zone:hover,
+    .upload-zone.drag-over,
+    .upload-dropzone.drag-over,
+    .file-upload-zone.drag-over,
+    .file-drop-zone.drag-over,
+    .drop-zone.drag-over {
+        background: rgba(79, 140, 255, .055);
+        border-color: #4f8cff;
+    }
+
+.selected-file,
+.uploaded-file,
+.file-list-item,
+.upload-file-item,
+.file-preview-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    min-height: 52px;
+    padding: 10px 14px;
+    color: #e8e9eb;
+    background: #151618;
+    border: 1px solid #303236;
+    border-radius: 12px;
+}
+
+    .selected-file + .selected-file,
+    .uploaded-file + .uploaded-file,
+    .file-list-item + .file-list-item,
+    .upload-file-item + .upload-file-item,
+    .file-preview-row + .file-preview-row {
+        margin-top: 8px;
+    }
+
+/* Primary and secondary actions. */
+.btn {
+    min-height: 42px;
+    border-radius: 11px;
+    font-weight: 600;
+    box-shadow: none;
+}
+
+    .btn:hover {
+        transform: translateY(-1px);
+    }
+
+.btn-primary {
+    color: #fff;
+    background: #4f8cff;
+    border-color: #4f8cff;
+}
+
+    .btn-primary:hover,
+    .btn-primary:focus {
+        color: #fff;
+        background: #3f7feF;
+        border-color: #3f7fef;
+    }
+
+    .btn-primary:focus-visible,
+    .btn-outline-secondary:focus-visible,
+    .form-control:focus-visible,
+    .form-select:focus-visible {
+        outline: 2px solid rgba(79, 140, 255, .9);
+        outline-offset: 2px;
+    }
+
+.btn-outline-secondary,
+.btn-secondary,
+.btn-light {
+    color: #e2e4e7;
+    background: #171819;
+    border: 1px solid #3a3d42;
+}
+
+    .btn-outline-secondary:hover,
+    .btn-secondary:hover,
+    .btn-light:hover {
+        color: #fff;
+        background: #222427;
+        border-color: #4a4e55;
+    }
+
+/* Bootstrap cards and their headers/footers. */
+.card-header,
+.card-footer {
+    color: #e8e9eb;
+    background: #202124 !important;
+    border-color: #303236 !important;
+}
+
+/* Table containers use the same inset panel surface. */
+.document-tracking-table-wrapper,
+.results-panel {
+    overflow: auto;
+    border-radius: 16px;
+}
+
+.document-tracking-table,
+.documents-table,
+.table {
+    width: 100%;
+    margin-bottom: 0;
+    color: #e8e9eb;
+    background: transparent;
+    border-color: #303236;
+}
+
+    .document-tracking-table thead th,
+    .documents-table thead th,
+    .table thead th {
+        padding: 15px 18px;
+        color: #a7abb2;
+        background: #202124;
+        border-bottom: 1px solid #34373b;
+        font-size: 11px;
+        font-weight: 700;
+        letter-spacing: .045em;
+        text-transform: uppercase;
+        white-space: nowrap;
+    }
+
+    .document-tracking-table tbody td,
+    .documents-table tbody td,
+    .table tbody td {
+        padding: 15px 18px;
+        color: #e2e4e7;
+        background: transparent;
+        border-bottom: 1px solid #2c2f33;
+        vertical-align: middle;
+        font-size: 13px;
+    }
+
+    .document-tracking-table tbody tr:last-child td,
+    .documents-table tbody tr:last-child td,
+    .table tbody tr:last-child td {
+        border-bottom: 0;
+    }
+
+    .document-tracking-table tbody tr,
+    .documents-table tbody tr,
+    .table tbody tr {
+        transition: background-color .16s ease;
+    }
+
+        .document-tracking-table tbody tr:hover,
+        .documents-table tbody tr:hover,
+        .table tbody tr:hover {
+            background: rgba(79, 140, 255, .055);
+        }
+
+/* Bootstrap table variables, including striped and hover variants. */
+.table {
+    --bs-table-bg: transparent;
+    --bs-table-color: #e8e9eb;
+    --bs-table-border-color: #303236;
+    --bs-table-hover-bg: rgba(79, 140, 255, .055);
+    --bs-table-hover-color: #f0f1f2;
+    --bs-table-striped-bg: rgba(255, 255, 255, .018);
+    --bs-table-striped-color: #e8e9eb;
+}
+
+    .table > :not(caption) > * > * {
+        background-color: transparent;
+        box-shadow: none;
+    }
+
+.table-light {
+    --bs-table-bg: #202124;
+    --bs-table-color: #e8e9eb;
+    --bs-table-border-color: #303236;
+}
+
+/* Search / filter controls share the solid field treatment. */
+.search-box {
+    min-height: 48px;
+    color: #a7abb2;
+    background: #151618;
+    border: 1px solid #34373b;
+    border-radius: 12px;
+    box-shadow: none;
+}
+
+    .search-box:focus-within {
+        border-color: #4f8cff;
+        box-shadow: 0 0 0 3px rgba(79, 140, 255, .15);
+    }
+
+    .search-box input {
+        color: #e8e9eb;
+    }
+
+        .search-box input::placeholder {
+            color: #858a92;
+        }
+
+.status-filter {
+    color: #c2c5ca;
+    background: #171819;
+    border-color: #34373b;
+}
+
+    .status-filter:hover {
+        color: #fff;
+        background: #222427;
+        border-color: #4a4e55;
+    }
+
+    .status-filter.active {
+        color: #fff !important;
+        background: #4f8cff !important;
+        border-color: #4f8cff !important;
+        box-shadow: none !important;
+    }
+
+/* Keep keyboard focus visible and respect reduced-motion preferences. */
+:focus-visible {
+    outline-color: #4f8cff;
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .card,
+    .content-panel,
+    .docuware-card,
+    .stat-card,
+    .form-control,
+    .form-select,
+    .btn {
+        transition: none !important;
+        animation: none !important;
+    }
+}
+
+@media (max-width: 700px) {
+    .content-panel {
+        padding: 18px;
+        border-radius: 16px;
+    }
+
+    .card,
+    .docuware-card {
+        padding: 16px;
+    }
+
+    .document-tracking-table,
+    .documents-table {
+        min-width: 850px;
+    }
+}

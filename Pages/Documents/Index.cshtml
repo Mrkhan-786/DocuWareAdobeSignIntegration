@@ -1,5 +1,6 @@
 @page
 @model DocuWareAdobeSignIntegration.Pages.DocumentsModel
+@using DocuWareAdobeSignIntegration.Helpers
 
 @{
     ViewData["Title"] = "Documents";
@@ -9,24 +10,366 @@
 <div class="section-heading">
     <div>
         <h2>DocuWare Documents</h2>
-        <p>Search and find documents stored in your DocuWare repository to prepare them for electronic signature.</p>
+        <p>
+            Search and find documents stored in your DocuWare repository
+            to prepare them for electronic signature.
+        </p>
     </div>
+</div>
+
+<!-- UPLOAD ERROR / SUCCESS MESSAGES -->
+@if (!string.IsNullOrWhiteSpace(Model.ErrorMessage))
+{
+    <div class="alert alert-danger upload-result-message" role="alert">
+        <i class="bi bi-exclamation-triangle-fill me-2"></i>
+        <strong>Upload unsuccessful:</strong>
+        @Model.ErrorMessage
+    </div>
+}
+
+@if (!string.IsNullOrWhiteSpace(Model.SuccessMessage))
+{
+    <div class="alert alert-success upload-result-message" role="status">
+        <i class="bi bi-check-circle-fill me-2"></i>
+        <strong>Upload successful:</strong>
+        @Model.SuccessMessage
+    </div>
+}
+
+<!-- UPLOAD DOCUMENTS -->
+<div class="upload-panel mb-4">
+
+    <div class="upload-heading">
+        <div class="upload-heading-icon">
+            <i class="bi bi-cloud-arrow-up"></i>
+        </div>
+
+        <div>
+            <h5>Upload Documents</h5>
+            <p>
+                Drag and drop your documents, preview them, and enter
+                their details before saving them to DocuWare.
+            </p>
+        </div>
+    </div>
+
+    <form method="post"
+          asp-page="/Documents/Index"
+          asp-page-handler="Upload"
+          enctype="multipart/form-data"
+          id="documentUploadForm">
+
+        <input type="hidden"
+               name="Search"
+               value="@Model.Search" />
+
+        <!-- DRAG AND DROP AREA -->
+        <div id="documentDropZone"
+             class="document-drop-zone"
+             role="button"
+             tabindex="0"
+             aria-label="Drag and drop documents here or click to browse">
+
+            <div class="drop-zone-content">
+
+                <div class="drop-zone-icon">
+                    <i class="bi bi-cloud-arrow-up"></i>
+                </div>
+
+                <h6 id="dropZoneTitle">
+                    Drag and drop your documents here
+                </h6>
+
+                <p id="dropZoneDescription">
+                    Drop your files here or click this area to browse your computer.
+                </p>
+
+                <span class="drop-zone-formats">
+                    PDF, Word, Excel, PowerPoint, TXT, CSV, JPG, PNG and TIFF
+                </span>
+
+                <input type="file"
+                       id="UploadFiles"
+                       name="UploadFiles"
+                       class="visually-hidden"
+                       multiple
+                       accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.jpg,.jpeg,.png,.tif,.tiff" />
+
+            </div>
+        </div>
+
+        <div class="upload-help-text">
+            Maximum 5 files per upload. Maximum source file size: 25 MB per file.
+            Non-PDF documents and images are converted to PDF before
+            being saved in your configured DocuWare cabinet.
+        </div>
+
+        <!-- SELECTED DOCUMENTS -->
+        <div id="selectedFilesContainer"
+             class="selected-files-container mt-4"
+             style="display:none;">
+
+            <div class="selected-files-heading">
+                <div>
+                    <strong>
+                        <i class="bi bi-files me-1"></i>
+                        Selected Documents
+                    </strong>
+
+                    <small id="selectedFileCount" class="selected-file-count">
+                        0 documents
+                    </small>
+                </div>
+
+                <button type="button"
+                        id="clearSelectedFiles"
+                        class="clear-files-button">
+                    <i class="bi bi-x-circle me-1"></i>
+                    Clear all
+                </button>
+            </div>
+
+            <div class="selected-files-list"
+                 id="selectedFilesList"
+                 aria-live="polite">
+            </div>
+        </div>
+
+        <!-- DOCUMENT PREVIEW -->
+        <div id="documentPreviewSection"
+             class="document-preview-section mt-4"
+             style="display:none;">
+
+            <div class="preview-heading">
+                <div>
+                    <h6>
+                        <i class="bi bi-eye me-2"></i>
+                        Document Preview
+                    </h6>
+
+                    <p id="previewFileName">
+                        Select a document to preview it.
+                    </p>
+                </div>
+
+                <span class="preview-status">
+                    <i class="bi bi-check-circle me-1"></i>
+                    Selected
+                </span>
+            </div>
+
+            <div id="documentPreview" class="document-preview">
+                <div class="preview-placeholder">
+                    <i class="bi bi-file-earmark"></i>
+                    <p>Select a document to preview it.</p>
+                </div>
+            </div>
+        </div>
+
+        <!-- DOCUMENT DETAILS -->
+        <div class="document-metadata-panel mt-4">
+
+            <div class="metadata-heading">
+                <div class="metadata-heading-icon">
+                    <i class="bi bi-card-list"></i>
+                </div>
+
+                <div>
+                    <h6>Document Details</h6>
+                    <p>
+                        Enter the information that must be saved
+                        with the uploaded documents in DocuWare.
+                    </p>
+                </div>
+            </div>
+
+            <div asp-validation-summary="All"
+                 class="text-danger small mb-3">
+            </div>
+
+            <div class="row g-3">
+
+                <div class="col-md-6">
+                    <label asp-for="RequestDate" class="form-label">
+                        Request Date <span class="text-danger">*</span>
+                    </label>
+
+                    <input asp-for="RequestDate"
+                           type="date"
+                           class="form-control"
+                           required />
+
+                    <span asp-validation-for="RequestDate"
+                          class="text-danger small">
+                    </span>
+                </div>
+
+                <div class="col-md-6">
+                    <label asp-for="DocumentType" class="form-label">
+                        Document Type <span class="text-danger">*</span>
+                    </label>
+
+                    <input asp-for="DocumentType"
+                           class="form-control"
+                           maxlength="150"
+                           placeholder="e.g. Contract, Invoice, Agreement"
+                           required />
+
+                    <span asp-validation-for="DocumentType"
+                          class="text-danger small">
+                    </span>
+                </div>
+
+                <div class="col-md-6">
+                    <label asp-for="RecipientCompany" class="form-label">
+                        Recipient Company <span class="text-danger">*</span>
+                    </label>
+
+                    <input asp-for="RecipientCompany"
+                           class="form-control"
+                           maxlength="200"
+                           placeholder="Enter the recipient's company"
+                           required />
+
+                    <span asp-validation-for="RecipientCompany"
+                          class="text-danger small">
+                    </span>
+                </div>
+
+                <div class="col-md-6">
+                    <label asp-for="RecipientName" class="form-label">
+                        Recipient Name <span class="text-danger">*</span>
+                    </label>
+
+                    <input asp-for="RecipientName"
+                           class="form-control"
+                           maxlength="200"
+                           placeholder="Enter the recipient's full name"
+                           required />
+
+                    <span asp-validation-for="RecipientName"
+                          class="text-danger small">
+                    </span>
+                </div>
+
+                <div class="col-md-6">
+                    <label asp-for="RecipientEmail" class="form-label">
+                        Recipient Email Address
+                        <span class="text-danger">*</span>
+                    </label>
+
+                    <input asp-for="RecipientEmail"
+                           type="email"
+                           class="form-control"
+                           maxlength="320"
+                           placeholder="contact@example.com"
+                           required />
+
+                    <span asp-validation-for="RecipientEmail"
+                          class="text-danger small">
+                    </span>
+                </div>
+
+                <div class="col-md-6">
+                    <label asp-for="EmailSubject" class="form-label">
+                        Email Subject <span class="text-danger">*</span>
+                    </label>
+
+                    <input asp-for="EmailSubject"
+                           class="form-control"
+                           maxlength="250"
+                           placeholder="Enter the email subject"
+                           required />
+
+                    <span asp-validation-for="EmailSubject"
+                          class="text-danger small">
+                    </span>
+                </div>
+
+                <div class="col-12">
+                    <label asp-for="Message" class="form-label">
+                        Message
+                    </label>
+
+                    <textarea asp-for="Message"
+                              class="form-control"
+                              rows="4"
+                              maxlength="4000"
+                              placeholder="Enter any additional document notes or instructions..."></textarea>
+
+                    <span asp-validation-for="Message"
+                          class="text-danger small">
+                    </span>
+                </div>
+
+            </div>
+
+            <div class="metadata-help-text mt-3">
+                <i class="bi bi-info-circle me-1"></i>
+                These details are saved in the DocuWare index fields
+                together with every uploaded document.
+                Requested By is populated automatically from your signed-in account.
+            </div>
+        </div>
+
+        <!-- CLIENT-SIDE VALIDATION MESSAGE -->
+        <div id="uploadValidationMessage"
+             class="alert alert-warning mt-3 mb-0"
+             role="alert"
+             aria-live="assertive"
+             style="display:none;">
+        </div>
+
+        <!-- UPLOAD ACTION -->
+        <div class="upload-actions">
+            <span class="upload-security-note">
+                <i class="bi bi-shield-check me-1"></i>
+                Files are converted and uploaded to your configured DocuWare cabinet.
+            </span>
+
+            <button type="submit"
+                    id="uploadButton"
+                    class="btn btn-primary">
+
+                <i class="bi bi-cloud-upload me-1"></i>
+
+                <span id="uploadButtonText">
+                    Store to DocuWare
+                </span>
+
+                <span id="uploadSpinner"
+                      class="spinner-border spinner-border-sm ms-2 d-none"
+                      role="status"
+                      aria-hidden="true">
+                </span>
+            </button>
+        </div>
+
+    </form>
 </div>
 
 <!-- SEARCH -->
 <div class="content-panel mb-4">
+
     <div class="mb-3">
         <h5 class="panel-title mb-1">
             <i class="bi bi-search me-2"></i>
             Find a document
         </h5>
-        <p class="small mb-0 text-muted">Search using a document name or document number.</p>
+
+        <p class="small mb-0 text-muted">
+            Search using a document name or document number.
+        </p>
     </div>
 
-    <form method="get" asp-page="/Documents">
-        <label for="Search" class="form-label">Document name or document number</label>
+    <form method="get" asp-page="/Documents/Index">
+
+        <label for="Search" class="form-label">
+            Document name or document number
+        </label>
 
         <div class="row g-2">
+
             <div class="col-lg">
                 <div class="input-group">
                     <span class="input-group-text">
@@ -44,14 +387,16 @@
             </div>
 
             <div class="col-auto">
-                <button type="submit" class="btn btn-primary search-button">
+                <button type="submit"
+                        class="btn btn-primary search-button">
                     <i class="bi bi-search me-1"></i>
                     Search DocuWare
                 </button>
             </div>
 
             <div class="col-auto">
-                <a asp-page="/Documents" class="clear-button">
+                <a asp-page="/Documents/Index"
+                   class="clear-button">
                     <i class="bi bi-arrow-counterclockwise me-1"></i>
                     Clear Search
                 </a>
@@ -60,39 +405,25 @@
     </form>
 </div>
 
-<!-- ERROR -->
-@if (!string.IsNullOrWhiteSpace(Model.ErrorMessage))
-{
-    <div class="alert alert-danger" role="alert">
-        <i class="bi bi-exclamation-triangle-fill me-2"></i>
-        @Model.ErrorMessage
-    </div>
-}
-
-<!-- SUCCESS / INFORMATION -->
-@if (!string.IsNullOrWhiteSpace(Model.SuccessMessage))
-{
-    <div class="alert alert-info" role="status">
-        <i class="bi bi-info-circle-fill me-2"></i>
-        @Model.SuccessMessage
-    </div>
-}
-
-<!-- RESULTS -->
+<!-- SEARCH RESULTS -->
 @if (!string.IsNullOrWhiteSpace(Model.Search))
 {
     <div class="content-panel p-0 results-panel">
+
         <div class="results-header">
             <div>
                 <h5 class="panel-title mb-1">
                     <i class="bi bi-list-ul me-2"></i>
                     Search Results
                 </h5>
-                <small class="text-muted">Results for "@Model.Search"</small>
+
+                <small class="text-muted">
+                    Results for "@Model.Search"
+                </small>
             </div>
 
             <span class="status-pill info">
-                <span id="visibleCount">@Model.TotalDocuments</span>&nbsp;matching documents
+                @Model.TotalDocuments matching documents
             </span>
         </div>
 
@@ -100,6 +431,7 @@
         {
             <div class="table-responsive">
                 <table class="table table-hover documents-table">
+
                     <thead>
                         <tr>
                             <th>Document ID</th>
@@ -116,9 +448,16 @@
                     <tbody>
                         @foreach (var document in Model.Documents)
                         {
+                            var category = DocumentCategorizer.Resolve(
+                                null,
+                                null,
+                                document.Name);
+
                             <tr>
                                 <td>
-                                    <span class="document-id">#@document.Id</span>
+                                    <span class="document-id">
+                                        #@document.Id
+                                    </span>
                                 </td>
 
                                 <td>
@@ -126,13 +465,16 @@
                                         <div class="document-file-icon">
                                             <i class="bi bi-file-earmark-pdf"></i>
                                         </div>
-                                        <div class="document-file-name">@document.Name</div>
+
+                                        <div class="document-file-name">
+                                            @document.Name
+                                        </div>
                                     </div>
                                 </td>
 
                                 <td>
-                                    <span class="document-category-badge">
-                                        Not assigned
+                                    <span class="document-category-badge category-@category.Css">
+                                        @category.Name
                                     </span>
                                 </td>
 
@@ -185,14 +527,16 @@
 
             <div class="document-footer">
                 <i class="bi bi-info-circle me-1"></i>
-                Showing <span id="footerCount">@Model.Documents.Count</span> matching document(s).
+                Showing @Model.Documents.Count matching document(s).
             </div>
         }
         else if (string.IsNullOrWhiteSpace(Model.ErrorMessage))
         {
             <div class="empty-state">
                 <i class="bi bi-search"></i>
+
                 <h3>No matching documents found</h3>
+
                 <p>
                     No documents matched your search for
                     <strong>@Model.Search</strong>.
@@ -207,7 +551,9 @@ else if (string.IsNullOrWhiteSpace(Model.ErrorMessage))
     <div class="content-panel p-0">
         <div class="empty-state">
             <i class="bi bi-search"></i>
+
             <h3>Your document search starts here</h3>
+
             <p>
                 Enter a document name or document number above.
                 Your matching DocuWare documents will appear in a table here.
@@ -215,3 +561,1063 @@ else if (string.IsNullOrWhiteSpace(Model.ErrorMessage))
         </div>
     </div>
 }
+
+@section Scripts {
+
+    <partial name="_ValidationScriptsPartial" />
+
+    <script>
+        document.addEventListener("DOMContentLoaded", function () {
+
+            "use strict";
+
+            const dropZone =
+                document.getElementById("documentDropZone");
+
+            const fileInput =
+                document.getElementById("UploadFiles");
+
+            const selectedFilesContainer =
+                document.getElementById("selectedFilesContainer");
+
+            const selectedFilesList =
+                document.getElementById("selectedFilesList");
+
+            const selectedFileCount =
+                document.getElementById("selectedFileCount");
+
+            const previewSection =
+                document.getElementById("documentPreviewSection");
+
+            const previewContainer =
+                document.getElementById("documentPreview");
+
+            const previewFileName =
+                document.getElementById("previewFileName");
+
+            const uploadButton =
+                document.getElementById("uploadButton");
+
+            const uploadButtonText =
+                document.getElementById("uploadButtonText");
+
+            const uploadSpinner =
+                document.getElementById("uploadSpinner");
+
+            const clearButton =
+                document.getElementById("clearSelectedFiles");
+
+            const uploadForm =
+                document.getElementById("documentUploadForm");
+
+            const validationMessage =
+                document.getElementById("uploadValidationMessage");
+
+            if (!dropZone ||
+                !fileInput ||
+                !uploadForm ||
+                !selectedFilesContainer ||
+                !selectedFilesList ||
+                !selectedFileCount ||
+                !previewSection ||
+                !previewContainer ||
+                !previewFileName ||
+                !uploadButton ||
+                !clearButton ||
+                !validationMessage) {
+
+                console.error(
+                    "Upload form initialisation failed. Required elements are missing."
+                );
+
+                return;
+            }
+
+            const maxFiles = 5;
+            const maxFileSize = 25 * 1024 * 1024;
+
+            const allowedExtensions = [
+                ".pdf", ".doc", ".docx", ".xls", ".xlsx",
+                ".ppt", ".pptx", ".txt", ".csv",
+                ".jpg", ".jpeg", ".png", ".tif", ".tiff"
+            ];
+
+            const requiredFields = [
+                "RequestDate",
+                "DocumentType",
+                "RecipientCompany",
+                "RecipientName",
+                "RecipientEmail",
+                "EmailSubject"
+            ];
+
+            let selectedFiles = [];
+            let activeFileIndex = -1;
+            let activePreviewUrl = null;
+            let submissionStarted = false;
+
+            function showValidationMessage(message) {
+                validationMessage.textContent = message;
+                validationMessage.style.display = "block";
+            }
+
+            function clearValidationMessage() {
+                validationMessage.textContent = "";
+                validationMessage.style.display = "none";
+            }
+
+            function getFileExtension(fileName) {
+                const lastDot = fileName.lastIndexOf(".");
+
+                return lastDot >= 0
+                    ? fileName.substring(lastDot).toLowerCase()
+                    : "";
+            }
+
+            function validateFiles(files) {
+                if (files.length === 0) {
+                    return "Please select at least one document.";
+                }
+
+                if (files.length > maxFiles) {
+                    return "You can upload a maximum of 5 files at a time.";
+                }
+
+                for (const file of files) {
+                    if (!file || file.size === 0) {
+                        return "One of the selected files is empty.";
+                    }
+
+                    if (file.size > maxFileSize) {
+                        return "'" + file.name +
+                            "' exceeds the 25 MB file size limit.";
+                    }
+
+                    const extension = getFileExtension(file.name);
+
+                    if (!allowedExtensions.includes(extension)) {
+                        return "'" + file.name +
+                            "' has an unsupported file type.";
+                    }
+                }
+
+                return null;
+            }
+
+            function validateRequiredFields() {
+                const fieldLabels = {
+                    RequestDate: "Request Date",
+                    DocumentType: "Document Type",
+                    RecipientCompany: "Recipient Company",
+                    RecipientName: "Recipient Name",
+                    RecipientEmail: "Recipient Email Address",
+                    EmailSubject: "Email Subject"
+                };
+
+                for (const fieldId of requiredFields) {
+                    const field = document.getElementById(fieldId);
+
+                    if (!field || !field.value.trim()) {
+                        return {
+                            field: field,
+                            message: fieldLabels[fieldId] +
+                                " is required. Please complete this field before uploading."
+                        };
+                    }
+
+                    if (!field.checkValidity()) {
+                        return {
+                            field: field,
+                            message: "Please enter a valid value for " +
+                                fieldLabels[fieldId] + "."
+                        };
+                    }
+                }
+
+                return null;
+            }
+
+            function updateFileInput() {
+                const dataTransfer = new DataTransfer();
+
+                selectedFiles.forEach(function (file) {
+                    dataTransfer.items.add(file);
+                });
+
+                fileInput.files = dataTransfer.files;
+            }
+
+            function revokePreviewUrl() {
+                if (activePreviewUrl) {
+                    URL.revokeObjectURL(activePreviewUrl);
+                    activePreviewUrl = null;
+                }
+            }
+
+            function showPreviewMessage(message) {
+                const placeholder = document.createElement("div");
+                placeholder.className = "preview-placeholder";
+
+                const icon = document.createElement("i");
+                icon.className = "bi bi-file-earmark-pdf";
+
+                const paragraph = document.createElement("p");
+                paragraph.textContent = message;
+
+                placeholder.appendChild(icon);
+                placeholder.appendChild(paragraph);
+
+                previewContainer.appendChild(placeholder);
+            }
+
+            function showPreview(file, index) {
+                activeFileIndex = index;
+
+                revokePreviewUrl();
+
+                previewSection.style.display = "block";
+                previewFileName.textContent = file.name;
+                previewContainer.innerHTML = "";
+
+                const extension = getFileExtension(file.name);
+
+                activePreviewUrl = URL.createObjectURL(file);
+
+                if (extension === ".pdf") {
+                    const frame = document.createElement("iframe");
+
+                    frame.className = "preview-frame";
+                    frame.src = activePreviewUrl;
+                    frame.title = "Preview of " + file.name;
+
+                    previewContainer.appendChild(frame);
+                }
+                else if ([".jpg", ".jpeg", ".png"].includes(extension)) {
+                    const image = document.createElement("img");
+
+                    image.className = "preview-image";
+                    image.src = activePreviewUrl;
+                    image.alt = "Preview of " + file.name;
+
+                    previewContainer.appendChild(image);
+                }
+                else if ([".tif", ".tiff"].includes(extension)) {
+                    showPreviewMessage(
+                        "TIFF preview is not supported by all browsers. " +
+                        "The file will still be converted to PDF during upload."
+                    );
+                }
+                else if (extension === ".txt" || extension === ".csv") {
+                    const frame = document.createElement("iframe");
+
+                    frame.className = "preview-frame";
+                    frame.src = activePreviewUrl;
+                    frame.title = "Text preview of " + file.name;
+
+                    previewContainer.appendChild(frame);
+                }
+                else {
+                    showPreviewMessage(
+                        "A browser preview is not available for this file type. " +
+                        "This document will still be converted to PDF when uploaded to DocuWare."
+                    );
+                }
+
+                renderSelectedFiles();
+            }
+
+            function renderSelectedFiles() {
+                selectedFilesList.innerHTML = "";
+
+                if (selectedFiles.length === 0) {
+                    selectedFilesContainer.style.display = "none";
+                    previewSection.style.display = "none";
+
+                    activeFileIndex = -1;
+
+                    revokePreviewUrl();
+
+                    uploadButton.disabled = false;
+
+                    return;
+                }
+
+                selectedFilesContainer.style.display = "block";
+
+                selectedFileCount.textContent =
+                    selectedFiles.length +
+                    (selectedFiles.length === 1
+                        ? " document"
+                        : " documents");
+
+                selectedFiles.forEach(function (file, index) {
+                    const row = document.createElement("div");
+
+                    row.className = "selected-file-row" +
+                        (index === activeFileIndex ? " active" : "");
+
+                    const fileInfo = document.createElement("button");
+
+                    fileInfo.type = "button";
+                    fileInfo.className = "selected-file-info";
+
+                    fileInfo.setAttribute(
+                        "aria-label",
+                        "Preview " + file.name
+                    );
+
+                    const icon = document.createElement("i");
+
+                    icon.className =
+                        "bi bi-file-earmark-text selected-file-icon";
+
+                    const details = document.createElement("span");
+                    details.className = "selected-file-details";
+
+                    const name = document.createElement("span");
+
+                    name.className = "selected-file-name";
+                    name.textContent = file.name;
+
+                    const size = document.createElement("small");
+
+                    size.className = "selected-file-size";
+
+                    size.textContent =
+                        (file.size / (1024 * 1024)).toFixed(2) + " MB";
+
+                    details.appendChild(name);
+                    details.appendChild(size);
+
+                    fileInfo.appendChild(icon);
+                    fileInfo.appendChild(details);
+
+                    fileInfo.addEventListener("click", function () {
+                        showPreview(file, index);
+                    });
+
+                    const removeButton = document.createElement("button");
+
+                    removeButton.type = "button";
+                    removeButton.className = "remove-file-button";
+                    removeButton.innerHTML = '<i class="bi bi-x"></i>';
+
+                    removeButton.setAttribute(
+                        "aria-label",
+                        "Remove " + file.name
+                    );
+
+                    removeButton.addEventListener("click", function () {
+                        const wasActive = activeFileIndex === index;
+
+                        selectedFiles.splice(index, 1);
+
+                        if (wasActive) {
+                            revokePreviewUrl();
+                            activeFileIndex = -1;
+                        }
+                        else if (activeFileIndex > index) {
+                            activeFileIndex--;
+                        }
+
+                        updateFileInput();
+                        renderSelectedFiles();
+
+                        if (selectedFiles.length > 0 &&
+                            (wasActive || activeFileIndex === -1)) {
+                            showPreview(selectedFiles[0], 0);
+                        }
+
+                        clearValidationMessage();
+                    });
+
+                    row.appendChild(fileInfo);
+                    row.appendChild(removeButton);
+
+                    selectedFilesList.appendChild(row);
+                });
+            }
+
+            function addFiles(files) {
+                clearValidationMessage();
+
+                const incomingFiles = Array.from(files);
+
+                const newFiles = incomingFiles.filter(function (incoming) {
+                    return !selectedFiles.some(function (existing) {
+                        return existing.name === incoming.name &&
+                            existing.size === incoming.size &&
+                            existing.lastModified === incoming.lastModified;
+                    });
+                });
+
+                const combinedFiles = [
+                    ...selectedFiles,
+                    ...newFiles
+                ];
+
+                const validationError = validateFiles(combinedFiles);
+
+                if (validationError) {
+                    showValidationMessage(validationError);
+                    return;
+                }
+
+                selectedFiles = combinedFiles;
+
+                updateFileInput();
+                renderSelectedFiles();
+
+                if (newFiles.length > 0) {
+                    const newFileIndex = selectedFiles.length - 1;
+
+                    showPreview(
+                        selectedFiles[newFileIndex],
+                        newFileIndex
+                    );
+                }
+            }
+
+            dropZone.addEventListener("click", function (event) {
+                if (event.target === fileInput) {
+                    return;
+                }
+
+                if (event.target.closest("button")) {
+                    return;
+                }
+
+                fileInput.click();
+            });
+
+            dropZone.addEventListener("keydown", function (event) {
+                if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    fileInput.click();
+                }
+            });
+
+            fileInput.addEventListener("change", function () {
+                const incomingFiles = Array.from(fileInput.files);
+
+                fileInput.value = "";
+
+                addFiles(incomingFiles);
+            });
+
+            ["dragenter", "dragover"].forEach(function (eventName) {
+                dropZone.addEventListener(eventName, function (event) {
+                    event.preventDefault();
+                    event.stopPropagation();
+
+                    dropZone.classList.add("drag-active");
+                });
+            });
+
+            ["dragleave", "drop"].forEach(function (eventName) {
+                dropZone.addEventListener(eventName, function (event) {
+                    event.preventDefault();
+                    event.stopPropagation();
+
+                    dropZone.classList.remove("drag-active");
+                });
+            });
+
+            dropZone.addEventListener("drop", function (event) {
+                if (event.dataTransfer &&
+                    event.dataTransfer.files.length > 0) {
+                    addFiles(event.dataTransfer.files);
+                }
+            });
+
+            clearButton.addEventListener("click", function () {
+                selectedFiles = [];
+                activeFileIndex = -1;
+
+                revokePreviewUrl();
+
+                updateFileInput();
+                renderSelectedFiles();
+
+                clearValidationMessage();
+            });
+
+            uploadForm.addEventListener("submit", function (event) {
+                if (submissionStarted) {
+                    event.preventDefault();
+                    return;
+                }
+
+                clearValidationMessage();
+
+                const fileError = validateFiles(selectedFiles);
+
+                if (fileError) {
+                    event.preventDefault();
+                    showValidationMessage(fileError);
+                    return;
+                }
+
+                const metadataError = validateRequiredFields();
+
+                if (metadataError) {
+                    event.preventDefault();
+
+                    showValidationMessage(metadataError.message);
+
+                    if (metadataError.field) {
+                        metadataError.field.focus();
+                    }
+
+                    return;
+                }
+
+                updateFileInput();
+
+                if (!fileInput.files ||
+                    fileInput.files.length === 0) {
+                    event.preventDefault();
+
+                    showValidationMessage(
+                        "The selected files could not be attached to the upload form. Please select your documents again."
+                    );
+
+                    return;
+                }
+
+                submissionStarted = true;
+
+                uploadButton.disabled = true;
+
+                if (uploadButtonText) {
+                    uploadButtonText.textContent =
+                        "Converting and uploading...";
+                }
+
+                if (uploadSpinner) {
+                    uploadSpinner.classList.remove("d-none");
+                }
+
+                console.log(
+                    "Submitting Store to DocuWare form.",
+                    "File count:",
+                    fileInput.files.length
+                );
+            });
+
+            window.addEventListener("beforeunload", revokePreviewUrl);
+
+            updateFileInput();
+            renderSelectedFiles();
+
+            console.log(
+                "DocuWare upload form initialised successfully."
+            );
+        });
+    </script>
+}
+
+<style>
+    /* =========================================
+           DOCUMENTS PAGE - CHARCOAL + BLUE THEME
+        ========================================= */
+
+    .upload-result-message {
+        border-radius: 12px;
+        padding: 14px 18px;
+        font-size: 13px;
+    }
+
+        .upload-result-message.alert-success {
+            color: #8ceac7;
+            background: rgba(53,214,160,.10);
+            border-color: rgba(53,214,160,.30);
+        }
+
+        .upload-result-message.alert-danger {
+            color: #ff9ba4;
+            background: rgba(255,93,108,.10);
+            border-color: rgba(255,93,108,.30);
+        }
+
+    .upload-panel {
+        background: linear-gradient(145deg, #1d2535, #131a27);
+        border: 1px solid rgba(255,255,255,.10);
+        border-radius: 18px;
+        padding: 24px 28px;
+        color: #f4f6fb;
+        box-shadow: 0 16px 40px rgba(0,0,0,.24);
+    }
+
+    .upload-heading {
+        display: flex;
+        align-items: flex-start;
+        gap: 14px;
+        margin-bottom: 24px;
+    }
+
+    .upload-heading-icon,
+    .metadata-heading-icon {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        color: #91bdff;
+        background: rgba(67,143,255,.13);
+        border: 1px solid rgba(67,143,255,.34);
+    }
+
+    .upload-heading-icon {
+        width: 42px;
+        height: 42px;
+        border-radius: 12px;
+        font-size: 20px;
+    }
+
+    .upload-heading h5 {
+        color: #ffffff;
+        font-size: 17px;
+        font-weight: 700;
+        margin: 0 0 5px;
+    }
+
+    .upload-heading p {
+        color: #a5afc2;
+        font-size: 13px;
+        margin: 0;
+    }
+
+    .document-drop-zone {
+        min-height: 220px;
+        padding: 30px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        text-align: center;
+        border: 1px dashed rgba(67,143,255,.55);
+        border-radius: 15px;
+        background: rgba(255,255,255,.025);
+        cursor: pointer;
+        transition: background .25s ease, border-color .25s ease, box-shadow .25s ease;
+    }
+
+        .document-drop-zone:hover,
+        .document-drop-zone:focus {
+            border-color: #438fff;
+            outline: none;
+            background: rgba(67,143,255,.075);
+            box-shadow: 0 0 0 3px rgba(67,143,255,.08);
+        }
+
+        .document-drop-zone.drag-active {
+            border-color: #6daaff;
+            background: rgba(67,143,255,.14);
+            box-shadow: inset 0 0 0 1px rgba(109,170,255,.18);
+        }
+
+    .drop-zone-content {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        width: 100%;
+    }
+
+    .drop-zone-icon {
+        width: 55px;
+        height: 55px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        border-radius: 14px;
+        color: #91bdff;
+        background: rgba(67,143,255,.13);
+        border: 1px solid rgba(67,143,255,.34);
+        font-size: 27px;
+        margin-bottom: 14px;
+    }
+
+    .drop-zone-content h6 {
+        color: #ffffff;
+        font-size: 17px;
+        font-weight: 700;
+        margin: 0 0 9px;
+    }
+
+    .drop-zone-content p {
+        color: #a5afc2;
+        font-size: 13px;
+        margin: 0 0 12px;
+    }
+
+    .drop-zone-formats {
+        color: #91bdff;
+        font-size: 11px;
+    }
+
+    .upload-help-text {
+        color: #a5afc2;
+        font-size: 12px;
+        line-height: 1.6;
+        margin-top: 10px;
+    }
+
+    .selected-files-container {
+        padding: 15px;
+        border: 1px solid rgba(255,255,255,.10);
+        border-radius: 12px;
+        background: rgba(255,255,255,.025);
+    }
+
+    .selected-files-heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 12px;
+        color: #ffffff;
+        font-size: 13px;
+    }
+
+    .selected-file-count {
+        display: block;
+        color: #9ca8bd;
+        font-size: 11px;
+        margin-top: 3px;
+    }
+
+    .clear-files-button {
+        background: transparent;
+        border: 1px solid rgba(255,255,255,.15);
+        border-radius: 8px;
+        color: #b8c3d7;
+        font-size: 12px;
+        padding: 6px 10px;
+        cursor: pointer;
+        transition: background .2s ease, border-color .2s ease, color .2s ease;
+    }
+
+        .clear-files-button:hover {
+            color: #ffffff;
+            border-color: #438fff;
+            background: rgba(67,143,255,.10);
+        }
+
+    .selected-files-list {
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+    }
+
+    .selected-file-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 9px 11px;
+        border: 1px solid rgba(255,255,255,.09);
+        border-radius: 9px;
+        background: rgba(255,255,255,.035);
+        transition: background .2s ease, border-color .2s ease;
+    }
+
+        .selected-file-row.active {
+            border-color: rgba(67,143,255,.65);
+            background: rgba(67,143,255,.10);
+        }
+
+    .selected-file-info {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        min-width: 0;
+        flex: 1;
+        padding: 0;
+        border: 0;
+        background: transparent;
+        text-align: left;
+        cursor: pointer;
+    }
+
+    .selected-file-icon {
+        color: #91bdff;
+        font-size: 19px;
+        flex-shrink: 0;
+    }
+
+    .selected-file-details {
+        display: flex;
+        flex-direction: column;
+        min-width: 0;
+    }
+
+    .selected-file-name {
+        color: #e5eaf4;
+        font-size: 13px;
+        overflow-wrap: anywhere;
+    }
+
+    .selected-file-size {
+        color: #9ca8bd;
+        font-size: 11px;
+    }
+
+    .remove-file-button {
+        width: 29px;
+        height: 29px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        flex-shrink: 0;
+        border: 1px solid rgba(255,93,108,.40);
+        border-radius: 7px;
+        background: transparent;
+        color: #ff9ba4;
+        cursor: pointer;
+    }
+
+        .remove-file-button:hover {
+            background: rgba(255,93,108,.14);
+            color: #ffffff;
+        }
+
+    .document-preview-section {
+        overflow: hidden;
+        border: 1px solid rgba(255,255,255,.10);
+        border-radius: 13px;
+        background: rgba(255,255,255,.025);
+    }
+
+    .preview-heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        padding: 15px 18px;
+        border-bottom: 1px solid rgba(255,255,255,.09);
+    }
+
+        .preview-heading h6 {
+            color: #ffffff;
+            font-size: 14px;
+            font-weight: 700;
+            margin: 0 0 5px;
+        }
+
+        .preview-heading p {
+            color: #a5afc2;
+            font-size: 12px;
+            margin: 0;
+            overflow-wrap: anywhere;
+        }
+
+    .preview-status {
+        color: #67e4b4;
+        font-size: 11px;
+        white-space: nowrap;
+    }
+
+    .document-preview {
+        min-height: 250px;
+        height: 500px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 12px;
+        background: #0d121c;
+    }
+
+    .preview-frame {
+        width: 100%;
+        height: 100%;
+        border: 0;
+        border-radius: 5px;
+        background: #ffffff;
+    }
+
+    .preview-image {
+        display: block;
+        max-width: 100%;
+        max-height: 100%;
+        object-fit: contain;
+        border-radius: 5px;
+    }
+
+    .preview-placeholder {
+        max-width: 520px;
+        padding: 30px;
+        text-align: center;
+        color: #a5afc2;
+    }
+
+        .preview-placeholder i {
+            display: block;
+            color: #91bdff;
+            font-size: 42px;
+            margin-bottom: 12px;
+        }
+
+        .preview-placeholder p {
+            font-size: 13px;
+            line-height: 1.6;
+            margin: 0;
+        }
+
+    .document-metadata-panel {
+        padding: 20px;
+        border: 1px solid rgba(255,255,255,.10);
+        border-radius: 14px;
+        background: linear-gradient(145deg, rgba(255,255,255,.035), rgba(255,255,255,.015));
+    }
+
+    .metadata-heading {
+        display: flex;
+        align-items: flex-start;
+        gap: 12px;
+        margin-bottom: 18px;
+    }
+
+    .metadata-heading-icon {
+        width: 38px;
+        height: 38px;
+        border-radius: 10px;
+        font-size: 18px;
+    }
+
+    .metadata-heading h6 {
+        color: #ffffff;
+        font-size: 15px;
+        font-weight: 700;
+        margin: 0 0 4px;
+    }
+
+    .metadata-heading p {
+        color: #a5afc2;
+        font-size: 12px;
+        margin: 0;
+    }
+
+    .document-metadata-panel .form-label {
+        color: #c5cede;
+        font-size: 12px;
+        font-weight: 600;
+        margin-bottom: 7px;
+    }
+
+    .document-metadata-panel .form-control {
+        color: #f4f6fb;
+        background: rgba(255,255,255,.045);
+        border: 1px solid rgba(255,255,255,.11);
+        border-radius: 9px;
+        font-size: 13px;
+    }
+
+        .document-metadata-panel .form-control:focus {
+            color: #ffffff;
+            background: rgba(255,255,255,.075);
+            border-color: #438fff;
+            box-shadow: 0 0 0 3px rgba(67,143,255,.13);
+        }
+
+        .document-metadata-panel .form-control::placeholder {
+            color: #8490a6;
+        }
+
+    .document-metadata-panel input[type="date"] {
+        color-scheme: dark;
+    }
+
+    .metadata-help-text {
+        color: #a5afc2;
+        font-size: 11px;
+        line-height: 1.6;
+    }
+
+        .metadata-help-text i {
+            color: #91bdff;
+        }
+
+    .upload-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-top: 18px;
+    }
+
+    .upload-security-note {
+        color: #a5afc2;
+        font-size: 12px;
+    }
+
+        .upload-security-note i {
+            color: #91bdff;
+        }
+
+    #uploadButton {
+        background: linear-gradient(135deg, #547eff, #258fff);
+        border: 0;
+        color: #ffffff;
+        box-shadow: 0 7px 20px rgba(67,143,255,.20);
+    }
+
+        #uploadButton:hover:not(:disabled) {
+            filter: brightness(1.12);
+            box-shadow: 0 10px 27px rgba(67,143,255,.30);
+        }
+
+        #uploadButton:disabled {
+            opacity: .55;
+            cursor: not-allowed;
+        }
+
+        .document-drop-zone:focus-visible,
+        .clear-files-button:focus-visible,
+        .selected-file-info:focus-visible,
+        .remove-file-button:focus-visible,
+        #uploadButton:focus-visible {
+            outline: 2px solid #75aaff;
+            outline-offset: 3px;
+        }
+
+    @@media (max-width: 576px) {
+        .upload-panel {
+            padding: 18px;
+        }
+
+        .document-metadata-panel {
+            padding: 15px;
+        }
+
+        .document-drop-zone {
+            min-height: 190px;
+            padding: 20px;
+        }
+
+        .document-preview {
+            height: 350px;
+        }
+
+        .upload-actions {
+            align-items: stretch;
+            flex-direction: column;
+        }
+
+            .upload-actions button {
+                width: 100%;
+            }
+
+        .selected-file-row {
+            align-items: flex-start;
+        }
+    }
+
+    @@media (prefers-reduced-motion: reduce) {
+        .upload-panel *,
+        .upload-panel *::before,
+        .upload-panel *::after {
+            animation: none !important;
+            transition: none !important;
+        }
+    }
+</style>

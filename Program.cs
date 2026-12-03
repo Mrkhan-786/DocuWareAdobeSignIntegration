@@ -4,7 +4,6 @@ using System.IO;
 using System.Security.Claims;
 using System.Threading.Tasks;
 
-using DocuWareAdobeSignIntegration;
 using DocuWareAdobeSignIntegration.Data;
 using DocuWareAdobeSignIntegration.Models;
 using DocuWareAdobeSignIntegration.Services;
@@ -12,6 +11,7 @@ using DocuWareAdobeSignIntegration.Services;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
 using Microsoft.AspNetCore.Authentication.OpenIdConnect;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -26,16 +26,98 @@ var builder = WebApplication.CreateBuilder(args);
 var configuration = builder.Configuration;
 var environment = builder.Environment;
 
+// Do not expose the Kestrel server version in responses.
+builder.WebHost.ConfigureKestrel(options =>
+{
+    options.AddServerHeader = false;
+});
+
 // ======================================================
-// CONFIGURATION PATH HELPER
+// CONFIGURATION HELPERS
 // ======================================================
+
+string GetRequiredConfiguration(string key)
+{
+    var value = configuration[key];
+
+    if (string.IsNullOrWhiteSpace(value))
+    {
+        throw new InvalidOperationException(
+            $"Missing or empty configuration: {key}");
+    }
+
+    return value.Trim();
+}
 
 string ResolveApplicationPath(string path)
 {
+    if (string.IsNullOrWhiteSpace(path))
+    {
+        throw new ArgumentException(
+            "The configured application path cannot be empty.",
+            nameof(path));
+    }
+
     return Path.GetFullPath(
         Path.IsPathRooted(path)
             ? path
             : Path.Combine(environment.ContentRootPath, path));
+}
+
+void ValidateHttpsUri(string value, string settingName)
+{
+    if (!Uri.TryCreate(
+            value,
+            UriKind.Absolute,
+            out var uri) ||
+        !string.Equals(
+            uri.Scheme,
+            Uri.UriSchemeHttps,
+            StringComparison.OrdinalIgnoreCase))
+    {
+        throw new InvalidOperationException(
+            $"{settingName} must be a valid absolute HTTPS URL.");
+    }
+}
+
+// Prevent databases, encryption keys and signed PDFs from
+// accidentally being placed in the publicly accessible wwwroot.
+
+bool IsInsideDirectory(string candidatePath, string directoryPath)
+{
+    var candidate = Path.GetFullPath(candidatePath);
+    var root = Path.GetFullPath(directoryPath);
+
+    var relative = Path.GetRelativePath(root, candidate);
+
+    return
+        relative == "." ||
+        (
+            !Path.IsPathRooted(relative) &&
+            relative != ".." &&
+            !relative.StartsWith(
+                ".." + Path.DirectorySeparatorChar,
+                StringComparison.Ordinal) &&
+            !relative.StartsWith(
+                ".." + Path.AltDirectorySeparatorChar,
+                StringComparison.Ordinal)
+        );
+}
+
+var webRootPath = Path.GetFullPath(
+    environment.WebRootPath ??
+    Path.Combine(environment.ContentRootPath, "wwwroot"));
+
+void EnsureOutsideWebRoot(
+    string path,
+    string settingName)
+{
+    if (IsInsideDirectory(path, webRootPath))
+    {
+        throw new InvalidOperationException(
+            $"{settingName} must be stored outside the public wwwroot directory. " +
+            $"Configured path: {path}");
+    }
 }
 
 // ======================================================
@@ -43,37 +125,40 @@ string ResolveApplicationPath(string path)
 // ======================================================
 
 var docuWareAuthority =
-    configuration["DocuWare:Authority"]
-    ?? throw new InvalidOperationException(
-        "Missing configuration: DocuWare:Authority");
+    GetRequiredConfiguration("DocuWare:Authority");
 
 var docuWareClientId =
-    configuration["DocuWare:ClientId"]
-    ?? throw new InvalidOperationException(
-        "Missing configuration: DocuWare:ClientId");
+    GetRequiredConfiguration("DocuWare:ClientId");
 
 var docuWareClientSecret =
-    configuration["DocuWare:ClientSecret"]
-    ?? throw new InvalidOperationException(
-        "Missing configuration: DocuWare:ClientSecret");
+    GetRequiredConfiguration("DocuWare:ClientSecret");
 
 var docuWareOrganization =
-    configuration["DocuWare:Organization"]
-    ?? throw new InvalidOperationException(
-        "Missing configuration: DocuWare:Organization");
+    GetRequiredConfiguration("DocuWare:Organization");
+
+ValidateHttpsUri(
+    docuWareAuthority,
+    "DocuWare:Authority");
+
+var configuredScope =
+    configuration["DocuWare:Scope"];
 
 var docuWareScope =
-    configuration["DocuWare:Scope"]
-    ?? "docuware.platform openid dwprofile offline_access";
+    string.IsNullOrWhiteSpace(configuredScope)
+        ? "docuware.platform openid dwprofile offline_access"
+        : configuredScope.Trim();
 
-// Environment-specific DocuWare callback URLs.
+var docuWareRedirectUri =
+    environment.IsDevelopment()
+        ? configuration["DocuWare:LocalRedirectUri"]
+            ?? "https://localhost:7075/api/docuware/callback"
+        : GetRequiredConfiguration("DocuWare:RedirectUri");
 
-var docuWareRedirectUri = environment.IsDevelopment()
-    ? configuration["DocuWare:LocalRedirectUri"]
-        ?? "https://localhost:7075/api/docuware/callback"
-    : configuration["DocuWare:RedirectUri"]
-        ?? throw new InvalidOperationException(
-            "Missing configuration: DocuWare:RedirectUri");
+ValidateHttpsUri(
+    docuWareRedirectUri,
+    environment.IsDevelopment()
+        ? "DocuWare:LocalRedirectUri"
+        : "DocuWare:RedirectUri");
 
 // ======================================================
 // CONTROLLERS AND RAZOR PAGES
@@ -83,19 +168,78 @@ builder.Services.AddControllers();
 
 builder.Services.AddRazorPages(options =>
 {
-    // Dashboard requires authentication.
+    // Explicitly protect important application pages.
+
     options.Conventions.AuthorizePage("/Index");
 
-    // FileCabinet pages require authentication.
     options.Conventions.AuthorizeFolder("/FileCabinet");
 
-    // Login and registration remain public.
+    options.Conventions.AuthorizeFolder("/DocumentLayouts");
+
+    // Public account pages.
+
     options.Conventions.AllowAnonymousToPage("/Account/Login");
 
     options.Conventions.AllowAnonymousToPage("/Account/Register");
+
+    options.Conventions.AllowAnonymousToPage("/Account/AccessDenied");
 });
 
-builder.Services.AddAuthorization();
+// ======================================================
+// GLOBAL AUTHORIZATION
+// ======================================================
+
+// Secure by default.
+//
+// All routed Razor Pages and controller endpoints require an
+// authenticated user unless explicitly marked [AllowAnonymous].
+//
+// This also protects newly created application endpoints.
+
+builder.Services.AddAuthorization(options =>
+{
+    options.FallbackPolicy =
+        new AuthorizationPolicyBuilder()
+            .RequireAuthenticatedUser()
+            .Build();
+});
+
+// ======================================================
+// ANTI-FORGERY CONFIGURATION
+// ======================================================
+
+builder.Services.AddAntiforgery(options =>
+{
+    options.Cookie.Name =
+        "__Host-DocuWareAdobeSign.AntiForgery";
+
+    options.Cookie.HttpOnly = true;
+
+    options.Cookie.SecurePolicy =
+        CookieSecurePolicy.Always;
+
+    options.Cookie.SameSite =
+        SameSiteMode.Lax;
+
+    options.Cookie.Path = "/";
+
+    options.FormFieldName =
+        "__RequestVerificationToken";
+});
+
+// ======================================================
+// HSTS CONFIGURATION
+// ======================================================
+
+builder.Services.AddHsts(options =>
+{
+    options.MaxAge = TimeSpan.FromDays(365);
+
+    // Only enable subdomains when all subdomains support HTTPS.
+    options.IncludeSubDomains = false;
+
+    options.Preload = false;
+});
 
 // ======================================================
 // SWAGGER / OPENAPI
@@ -151,6 +295,10 @@ else
         Path.GetFullPath(legacyDataProtectionPath);
 }
 
+EnsureOutsideWebRoot(
+    dataProtectionPath,
+    "DataProtection:KeysPath");
+
 Directory.CreateDirectory(dataProtectionPath);
 
 builder.Services
@@ -175,7 +323,7 @@ if (!environment.IsDevelopment() &&
 {
     startupLogger.LogWarning(
         "DataProtection:KeysPath is not configured. " +
-        "Configure persistent production storage.");
+        "Configure a persistent production storage location.");
 }
 
 // ======================================================
@@ -194,6 +342,10 @@ var databasePath =
         : ResolveApplicationPath(configuredDatabasePath);
 
 databasePath = Path.GetFullPath(databasePath);
+
+EnsureOutsideWebRoot(
+    databasePath,
+    "Database:Path");
 
 var databaseFolder =
     Path.GetDirectoryName(databasePath);
@@ -216,8 +368,6 @@ startupLogger.LogInformation(
 // ======================================================
 // HTTP CLIENT FACTORY
 // ======================================================
-
-// Required by services that inject IHttpClientFactory.
 
 builder.Services.AddHttpClient();
 
@@ -243,6 +393,15 @@ var fileCabinetStoragePath =
             "SignedDocuments")
         : ResolveApplicationPath(configuredFileCabinetPath);
 
+fileCabinetStoragePath =
+    Path.GetFullPath(fileCabinetStoragePath);
+
+// Signed documents must not be publicly accessible through wwwroot.
+
+EnsureOutsideWebRoot(
+    fileCabinetStoragePath,
+    "FileCabinet:StoragePath");
+
 Directory.CreateDirectory(fileCabinetStoragePath);
 
 startupLogger.LogInformation(
@@ -258,16 +417,6 @@ if (!environment.IsDevelopment() &&
 }
 
 // ======================================================
-// DOCUWARE OIDC HTTP LOGGING
-// ======================================================
-
-var oidcLoggerFactory = LoggerFactory.Create(logging =>
-{
-    logging.AddConsole();
-    logging.AddDebug();
-});
-
-// ======================================================
 // AUTHENTICATION
 // ======================================================
 
@@ -281,8 +430,13 @@ builder.Services
 
     .AddCookie(options =>
     {
+        // __Host- cookies must be Secure, use Path=/ and
+        // must not specify a Domain attribute.
+
         options.Cookie.Name =
-            "DocuWareAdobeSign.Auth";
+            "__Host-DocuWareAdobeSign.Auth";
+
+        options.Cookie.Path = "/";
 
         options.Cookie.HttpOnly = true;
 
@@ -291,6 +445,8 @@ builder.Services
 
         options.Cookie.SameSite =
             SameSiteMode.Lax;
+
+        options.Cookie.IsEssential = true;
 
         options.LoginPath =
             "/Account/Login";
@@ -313,32 +469,11 @@ builder.Services
 
     .AddOpenIdConnect("DocuWare", options =>
     {
-        // ----------------------------------------------
-        // Backchannel HTTP logging
-        // ----------------------------------------------
-
-        options.BackchannelHttpHandler =
-            new LoggingHandler(
-                new HttpClientHandler(),
-                oidcLoggerFactory.CreateLogger<LoggingHandler>());
-
-        // ----------------------------------------------
-        // Authentication cookie
-        // ----------------------------------------------
-
         options.SignInScheme =
             CookieAuthenticationDefaults.AuthenticationScheme;
 
-        // ----------------------------------------------
-        // DocuWare identity service
-        // ----------------------------------------------
-
         options.Authority =
             docuWareAuthority.TrimEnd('/');
-
-        // ----------------------------------------------
-        // App registration credentials
-        // ----------------------------------------------
 
         options.ClientId =
             docuWareClientId;
@@ -346,32 +481,24 @@ builder.Services
         options.ClientSecret =
             docuWareClientSecret;
 
-        // ----------------------------------------------
-        // Authorization code flow
-        // ----------------------------------------------
-
+        // Authorization Code flow.
         options.ResponseType = "code";
 
+        // Require PKCE.
         options.UsePkce = true;
-
-        // ----------------------------------------------
-        // Callback URL
-        // ----------------------------------------------
 
         options.CallbackPath =
             "/api/docuware/callback";
 
-        // ----------------------------------------------
-        // Token handling
-        // ----------------------------------------------
-
+        // Existing Dashboard functionality currently
+        // retrieves the DocuWare access token using
+        // HttpContext.GetTokenAsync("access_token").
+        //
+        // Retain token saving until that code is migrated
+        // to use DocuWareTokenStore directly.
         options.SaveTokens = true;
 
         options.RequireHttpsMetadata = true;
-
-        // ----------------------------------------------
-        // OAuth scopes
-        // ----------------------------------------------
 
         options.Scope.Clear();
 
@@ -381,10 +508,6 @@ builder.Services
         {
             options.Scope.Add(scope);
         }
-
-        // ----------------------------------------------
-        // User claims
-        // ----------------------------------------------
 
         options.GetClaimsFromUserInfoEndpoint = true;
 
@@ -396,9 +519,9 @@ builder.Services
             "preferred_username",
             "preferred_username");
 
-        // ----------------------------------------------
-        // Authorization request
-        // ----------------------------------------------
+        // Do not attach the custom LoggingHandler to the OAuth
+        // backchannel. Authorization codes and tokens must not
+        // be exposed through HTTP request/response logging.
 
         options.Events.OnRedirectToIdentityProvider =
             context =>
@@ -413,7 +536,7 @@ builder.Services
             };
 
         // ----------------------------------------------
-        // Save employee DocuWare OAuth tokens
+        // SAVE EMPLOYEE DOCUWARE OAUTH TOKENS
         // ----------------------------------------------
 
         options.Events.OnTicketReceived =
@@ -499,7 +622,12 @@ builder.Services
                     "DocuWare OAuth tokens saved for employee {UserId}.",
                     userId);
 
-                // Return to the dashboard after login.
+                // Keep the tokens in the protected authentication
+                // ticket for compatibility with the existing
+                // Dashboard GetTokenAsync implementation.
+                //
+                // We will remove this dependency in a later step
+                // by using DocuWareTokenStore in the Dashboard.
 
                 if (string.IsNullOrWhiteSpace(context.ReturnUri) ||
                     context.ReturnUri.Contains(
@@ -511,7 +639,7 @@ builder.Services
             };
 
         // ----------------------------------------------
-        // Login failure handling
+        // LOGIN FAILURE HANDLING
         // ----------------------------------------------
 
         options.Events.OnRemoteFailure =
@@ -538,14 +666,9 @@ builder.Services
 // ADOBE SIGN SERVICES
 // ======================================================
 
-// Typed HTTP clients.
-
 builder.Services.AddHttpClient<AdobeAuthService>();
 
 builder.Services.AddHttpClient<AdobeAgreementService>();
-
-// AdobeSignService injects IHttpClientFactory,
-// so it must be registered as a scoped service.
 
 builder.Services.AddScoped<AdobeSignService>();
 
@@ -580,6 +703,15 @@ builder.Services.AddHttpClient<DocuWareAuthService>();
 builder.Services.AddHttpClient<DocuWareDocumentService>();
 
 // ======================================================
+// DOCUMENT CONVERSION SERVICE
+// ======================================================
+
+// Uses LibreOffice for office/text files and img2pdf
+// for JPG, PNG and TIFF images.
+
+builder.Services.AddSingleton<DocumentConversionService>();
+
+// ======================================================
 // DOCUWARE PER-EMPLOYEE OAUTH TOKEN SERVICES
 // ======================================================
 
@@ -588,20 +720,93 @@ builder.Services.AddScoped<DocuWareTokenStore>();
 builder.Services.AddHttpClient<DocuWareOAuthTokenService>();
 
 // ======================================================
+// DYNAMIC PDF DOCUMENT LAYOUT SERVICES
+// ======================================================
+
+// Manages saved PDF templates, pages and field positions.
+// Uses the request-scoped ApplicationDbContext.
+
+builder.Services.AddScoped<DocumentLayoutService>();
+
+// ======================================================
 // BUILD APPLICATION
 // ======================================================
 
 var app = builder.Build();
 
 // ======================================================
+// HSTS
+// ======================================================
+
+if (!app.Environment.IsDevelopment())
+{
+    app.UseHsts();
+}
+
+// ======================================================
+// SECURITY RESPONSE HEADERS
+// ======================================================
+
+app.Use(async (context, next) =>
+{
+    context.Response.OnStarting(() =>
+    {
+        var headers = context.Response.Headers;
+
+        // Prevent browsers from guessing response content types.
+        headers["X-Content-Type-Options"] = "nosniff";
+
+        // Restrict framing to the same origin.
+        headers["X-Frame-Options"] = "SAMEORIGIN";
+
+        // Limit information sent in the Referer header.
+        headers["Referrer-Policy"] =
+            "strict-origin-when-cross-origin";
+
+        // Restrict browser features not required by this application.
+        headers["Permissions-Policy"] =
+            "camera=(), microphone=(), geolocation=()";
+
+        // Prevent other sites from embedding this application.
+        headers["Content-Security-Policy"] =
+            "frame-ancestors 'self'";
+
+        // Disable legacy cross-domain policy files.
+        headers["X-Permitted-Cross-Domain-Policies"] =
+            "none";
+
+        return Task.CompletedTask;
+    });
+
+    await next();
+});
+
+// ======================================================
+// HTTPS REDIRECTION
+// ======================================================
+
+// Apply HTTPS redirection in both Development and Production.
+//
+// When using a reverse proxy, configure forwarded headers
+// or let the proxy handle HTTPS redirection to avoid loops.
+
+app.UseHttpsRedirection();
+
+// ======================================================
 // STATIC FILES
 // ======================================================
+
+// Only public website assets belong in wwwroot.
+// Signed PDFs, uploaded documents, database files and
+// Data Protection keys must remain outside this directory.
 
 app.UseStaticFiles();
 
 // ======================================================
 // SWAGGER / OPENAPI
 // ======================================================
+
+// Swagger remains available only in Development.
 
 if (app.Environment.IsDevelopment())
 {
@@ -627,19 +832,14 @@ if (app.Environment.IsDevelopment())
 }
 
 // ======================================================
-// HTTPS REDIRECTION
-// ======================================================
-
-if (app.Environment.IsDevelopment())
-{
-    app.UseHttpsRedirection();
-}
-
-// ======================================================
-// ROUTING AND AUTHENTICATION
+// ROUTING
 // ======================================================
 
 app.UseRouting();
+
+// ======================================================
+// AUTHENTICATION
+// ======================================================
 
 app.UseAuthentication();
 
@@ -659,6 +859,10 @@ app.Use(async (context, next) =>
 
     await next();
 });
+
+// ======================================================
+// AUTHORIZATION
+// ======================================================
 
 app.UseAuthorization();
 
